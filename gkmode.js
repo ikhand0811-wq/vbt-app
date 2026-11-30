@@ -1,12 +1,14 @@
 // GKモードの画面と操作。計算は gk.js、カメラと骨格検出は app.js が受け持つ。
 import {
   GoalCalibration, analyzeShot, comOf, shotsCsv, jointsCsv, GOAL_W, GOAL_H, LIMBS, LIMB_NAMES, VISIBLE,
-  fillGaps, VISIBLE_NET, FILL_MAX,
-} from './gk.js?v=12';
-import { worldOf, project, VIEWS } from './gk3d.js?v=12';
+  fillGaps, VISIBLE_NET, FILL_MAX, roiFromCorners, mapFromRoi, smoothFrames,
+} from './gk.js?v=14';
+import { worldOf, project, VIEWS } from './gk3d.js?v=14';
+import { smoothSeries } from './filters.js?v=14';
 
 const REC_MAX_SEC = 60;           // 1回の記録の最長（秒）
-const IMAGE_LONG_SIDE = 640;      // 貯める画像の大きさ
+const IMAGE_LONG_SIDE = 640;      // 見返し用に貯める画像の大きさ
+const ROI_LONG_SIDE = 960;        // 高精度で解析し直すために貯める、ゴール周りの切り出しの大きさ
 const JOINTS_BEFORE = 1.0;        // 研究用CSVに残す範囲（リリースの何秒前から）
 const JOINTS_AFTER = 0.5;         // 〃（到達の何秒後まで）
 const BONES = [
@@ -18,13 +20,15 @@ const CORNER_KEYS = ['topLeft', 'topRight', 'bottomLeft', 'bottomRight'];
 
 const $ = (id) => document.getElementById(id);
 
-export function createGKMode({ canvas, settings, save, getFps, setStatusText }) {
+// makeRefiner：高精度モデル（heavy）の骨格検出を作って返す（app.js から）。使えなければ null
+export function createGKMode({ canvas, settings, save, getFps, setStatusText, makeRefiner }) {
   const ctx = canvas.getContext('2d');
   const ui = Object.fromEntries([
     'gkPanel', 'gkBar', 'gkCalib', 'gkStatus', 'gkRec', 'gkLive', 'gkPlay', 'gkBack', 'gkFwd', 'gkSeek', 'gkMarks',
     'gkRelease', 'gkArrival', 'gkPos', 'gkGoal', 'gkOnset', 'gkOnsetNote', 'gkStance', 'gkDisp',
     'gkReach', 'gkWarn', 'gkRecord', 'gkList', 'gkCsvShots', 'gkCsvJoints', 'gkClear', 'gkHint',
     'gkVis', 'gkFill', 'gkRate', 'gk3d', 'gk3dNote',
+    'gkRefine', 'gkRefineBox', 'gkRefineText', 'gkRefineProg', 'gkRefineSkip', 'gkModel',
   ].map((id) => [id, $(id)]));
   const goalCtx = ui.gkGoal.getContext('2d');
   // 見えている度合いの基準（標準 0.5／ネット越し 0.3）と、何コマまでの欠けを補うか
@@ -47,6 +51,12 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText }) 
   let playing = false;           // 見返し中に再生しているか
   let rate = 1;                  // 再生の速さ
   let lastTick = null;           // 再生の時間を進めるための前回の時刻（ms）
+  let recRoi = null;             // 記録中のゴール周りの切り出し範囲
+  let poseModel = null;          // この記録の骨格をどのモデルで出したか
+  let refiner = null;            // 高精度モデル（一度作ったら使い回す）
+  let refinerTs = 0;             // 高精度モデルに渡す時刻（増え続けないといけない）
+  let skipRefine = false;
+  const refineOn = () => settings.gkRefine !== false;
   let marks = { release: null, arrival: null };
   let analysis = null;
   let analysisError = null;
@@ -70,6 +80,7 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText }) 
   }
 
   function deactivate() {
+    if (state === 'analyzing') skipRefine = true;
     active = false;
     state = 'live';
     playing = false;
@@ -97,9 +108,11 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText }) 
     const lm = lms ? lms.map((p) => [p.x * w, p.y * h, p.visibility ?? 1]) : null;
     const wl = world ? world.map((p) => [p.x, p.y, p.z, p.visibility ?? 1]) : null;
     const frame = { t, lm, world: wl, blob: null, w, h };
+    if (state === 'analyzing') return;
     if (state === 'rec') {
       frames.push(frame);
       storeImage(frame, src);
+      if (refineOn()) storeRoi(frame, src);
       if (t - frames[0].t >= REC_MAX_SEC) stopRec(true);
     }
 
@@ -124,6 +137,78 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText }) 
     draw3d(frame);
     updateBar();
     ui.gkPos.textContent = state === 'rec' ? `● 記録中 ${(t - frames[0].t).toFixed(1)}秒` : 'ライブ';
+  }
+
+  // ゴール周りを、なるべく元の解像度のまま切り出して残す
+  function storeRoi(frame, src) {
+    recRoi ??= roiFromCorners(calib?.corners ?? null, src.width, src.height);
+    const roi = recRoi;
+    const k = Math.min(1, ROI_LONG_SIDE / Math.max(roi.w, roi.h));
+    const c = document.createElement('canvas');
+    c.width = Math.round(roi.w * k);
+    c.height = Math.round(roi.h * k);
+    c.getContext('2d').drawImage(src, roi.x, roi.y, roi.w, roi.h, 0, 0, c.width, c.height);
+    frame.roi = roi;
+    c.toBlob((blob) => { frame.roiBlob = blob; }, 'image/jpeg', 0.85);
+  }
+
+  // 記録したコマの画像の圧縮が終わるのを待つ（コマを作り直す前に。最長3秒）
+  async function waitImages() {
+    for (let w = 0; w < 150 && frames.some((f) => !f.blob || (refineOn() && !f.roiBlob)); w++) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  }
+
+  // ---- 記録したあと、高精度モデルで解析し直す ----
+  async function refine() {
+    state = 'analyzing';
+    skipRefine = false;
+    ui.gkRefineBox.hidden = false;
+    ui.gkRefineProg.value = 0;
+    ui.gkRefineText.textContent = '高精度モデルを準備中…（初回は約30MBを読み込みます）';
+    updateBar();
+    let used = false;
+    try {
+      refiner ??= await makeRefiner?.();
+    } catch (err) { console.error(err); refiner = null; }
+    if (refiner && !skipRefine) {
+      used = true;
+      for (let i = 0; i < frames.length; i++) {
+        if (skipRefine) { used = false; break; }
+        const f = frames[i];
+        // 切り出しの圧縮が終わるのを待つ
+        for (let w = 0; !f.roiBlob && w < 50; w++) await new Promise((r) => setTimeout(r, 20));
+        f.lmLive = f.lm;
+        f.worldLive = f.world;
+        if (!f.roiBlob) continue;
+        try {
+          const bmp = await createImageBitmap(f.roiBlob);
+          refinerTs = Math.max(refinerTs + 1, Math.round(f.t * 1000));
+          const res = refiner.detectForVideo(bmp, refinerTs);
+          bmp.close?.();
+          const p = res.landmarks?.[0];
+          const wl = res.worldLandmarks?.[0];
+          f.lm = p ? p.map((q) => mapFromRoi(q, f.roi)) : null;
+          f.world = wl ? wl.map((q) => [q.x, q.y, q.z, q.visibility ?? 1]) : null;
+        } catch (err) {
+          console.error(err);
+          f.lm = f.lmLive;
+          f.world = f.worldLive;
+        }
+        ui.gkRefineProg.value = (i + 1) / frames.length;
+        ui.gkRefineText.textContent = `高精度で解析し直しています… ${i + 1} / ${frames.length} コマ`;
+        await new Promise((r) => setTimeout(r, 0)); // 画面が固まらないように
+      }
+      // 途中でやめたときは、すべてその場の検出に戻す（混ざらないように）
+      if (!used) for (const f of frames) { if (f.lmLive !== undefined) { f.lm = f.lmLive; f.world = f.worldLive; } }
+    }
+    poseModel = used ? 'heavy（記録後に解析し直し）' : 'full（その場の検出）';
+    // どちらの場合も、前後の両方向から揺れを抑える
+    await waitImages();
+    frames = smoothFrames(frames, { visibility: VISIBLE_NET, smoothSeries });
+    ui.gkRefineBox.hidden = true;
+    ui.gkModel.textContent = `骨格：${used ? '高精度モデルで解析済み・揺れ補正あり' : refineOn() && !refiner ? '高精度モデルを読み込めなかったため、その場の検出・揺れ補正あり' : 'その場の検出・揺れ補正あり'}`;
+    enterReview();
   }
 
   // 見返し中の再生：経過時間 × 速さだけ進める
@@ -368,6 +453,7 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText }) 
   function updateBar() {
     const review = state === 'review';
     ui.gkRec.textContent = state === 'rec' ? '■ 記録終了' : review ? '● 撮り直す' : '● 記録開始';
+    ui.gkRec.disabled = state === 'analyzing';
     ui.gkRec.classList.toggle('recording', state === 'rec');
     ui.gkLive.hidden = !review;
     for (const b of [ui.gkPlay, ui.gkBack, ui.gkFwd, ui.gkRelease, ui.gkArrival, ui.gkSeek]) b.disabled = !review;
@@ -406,24 +492,40 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText }) 
     playing = false;
     viewT = null;
     shown = { t: null, bmp: shown.bmp };
+    recRoi = null;
+    poseModel = null;
+    ui.gkModel.textContent = '';
     state = 'rec';
     renderPanel();
     updateBar();
   }
 
-  function stopRec(byLimit = false) {
+  async function stopRec(byLimit = false) {
     if (state !== 'rec') return;
     if (frames.length < 2) { state = 'live'; frames = []; updateBar(); renderPanel(); return; }
+    if (byLimit) alert(`記録は最長${REC_MAX_SEC}秒です。ここで記録を止めました。`);
+    if (refineOn()) { refine(); return; }
+    poseModel = 'full（その場の検出）';
+    state = 'analyzing';
+    updateBar();
+    await waitImages();
+    frames = smoothFrames(frames, { visibility: VISIBLE_NET, smoothSeries });
+    ui.gkModel.textContent = '骨格：その場の検出・揺れ補正あり';
+    enterReview();
+  }
+
+  function enterReview() {
     state = 'review';
     playing = false;
     viewT = frames.at(-1).t;   // シュートは記録の終わりのほうにあることが多いので、最後のコマから見る
     lastTick = null;
-    if (byLimit) alert(`記録は最長${REC_MAX_SEC}秒です。ここで記録を止めました。`);
+    shown = { t: null, bmp: shown.bmp };
     renderPanel();
     updateBar();
   }
 
   function toggleRec() {
+    if (state === 'analyzing') return;
     if (state === 'rec') stopRec(); else startRec();
   }
 
@@ -548,6 +650,7 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText }) 
         goal: f.lm ? f.lm.map((p) => (p ? calib.toGoal({ x: p[0], y: p[1] }) : null)) : null,
       }));
     const rec = {
+      pose_model: poseModel,
       n: records.length + 1,
       recorded_at: new Date().toISOString(),
       result: input.result,
@@ -588,6 +691,7 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText }) 
 
   // ---- キャリブレーション ----
   function startCalib() {
+    if (state === 'analyzing') return;
     if (state !== 'live') backToLive();
     if (state !== 'live') return;
     calibrating = { pts: [] };
@@ -656,6 +760,9 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText }) 
     renderPanel();
   });
   setView('shooter');
+  ui.gkRefine.checked = refineOn();
+  ui.gkRefine.addEventListener('change', () => { settings.gkRefine = ui.gkRefine.checked; save(); });
+  ui.gkRefineSkip.addEventListener('click', () => { skipRefine = true; ui.gkRefineText.textContent = 'やめています…'; });
   ui.gkVis.value = String(vis());
   ui.gkFill.value = String(fillMax());
   ui.gkVis.addEventListener('change', () => { settings.gkVis = Number(ui.gkVis.value); save(); recent.length = 0; compute(); });

@@ -1,11 +1,14 @@
 import {
   zoneName, scaleFromStanding, Tracker, RepDetector, TrialDetector, SetTracker,
 } from './core.js?v=7';
-import { createGKMode } from './gkmode.js?v=13';
+import { OneEuro2D } from './filters.js?v=14';
+import { createGKMode } from './gkmode.js?v=14';
 
 const MP_VERSION = '0.10.14';
 const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
 const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task';
+// GKモードで、記録したあとに解析し直すための高精度モデル（約30MB）
+const HEAVY_MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_heavy/float16/1/pose_landmarker_heavy.task';
 
 // MediaPipe の骨格の番号
 const NOSE = 0, WRIST_L = 15, WRIST_R = 16, HIP_L = 23, HIP_R = 24, HEEL_L = 29, HEEL_R = 30;
@@ -47,6 +50,7 @@ let stream = null;
 let scale = null;            // m / px
 let calibration = null;      // { samples: [] } 収集中
 let tracker = new Tracker();
+const pointFilter = new OneEuro2D({ minCutoff: 1.5, beta: 0.02 });
 let reps = new RepDetector();
 let trials = new TrialDetector();
 const set = new SetTracker(settings);
@@ -162,6 +166,7 @@ async function loadPose() {
   try {
     const { PoseLandmarker, FilesetResolver } = await import(MP_BASE);
     const files = await FilesetResolver.forVisionTasks(`${MP_BASE}/wasm`);
+    poseLib = { PoseLandmarker, files };
     makeLandmarker = (delegate) => PoseLandmarker.createFromOptions(files, {
       baseOptions: { modelAssetPath: MODEL_URL, delegate },
       runningMode: 'VIDEO',
@@ -237,6 +242,7 @@ function stepGpuTrial(cpuResult) {
 
 // 1フレーム分の骨格を返す。続けて失敗したら CPU で作り直す。
 let detectSource = null;
+let poseLib = null;   // 高精度モデルを後から作るために残しておく
 let lastWorld = null;
 function detect(now, source = el.canvas) {
   detectSource = source;
@@ -458,7 +464,10 @@ function onFrame(now, meta) {
   // 先に映像だけを描き、その絵から骨格を検出してから線を重ねる
   ctx.drawImage(el.video, 0, 0, vw, vh);
   const lms = detect(now);
-  const point = trackedPoint(lms);
+  // 追う点の揺れを One Euro フィルタで抑える（止まっているときは強く、速く動くときは弱く）
+  const rawPoint = trackedPoint(lms);
+  const point = rawPoint ? pointFilter.filter(rawPoint, t) : null;
+  if (!rawPoint) pointFilter.reset();
   draw(lms, point);
   drawRuler();
   stepCalibration(lms, now);
@@ -582,6 +591,7 @@ document.addEventListener('visibilitychange', () => {
 // ---- 操作 ----
 function setMode(mode) {
   if (settings.mode === mode) return;
+  pointFilter.reset();
   settings.mode = mode;
   save();
   applySettingsToUi();
@@ -653,7 +663,19 @@ function measuredFps() {
   // カメラの設定より多くは撮れないので、控えめな方を使う（誤差を小さく見せないため）
   return cameraFps ? Math.min(got, cameraFps) : got;
 }
+// 高精度モデル（heavy）を作る。Safari などで GPU が使えなければ CPU で作る
+async function makeRefiner() {
+  if (!poseLib) return null;
+  const make = (delegate) => poseLib.PoseLandmarker.createFromOptions(poseLib.files, {
+    baseOptions: { modelAssetPath: HEAVY_MODEL_URL, delegate },
+    runningMode: 'VIDEO',
+    numPoses: 1,
+  });
+  if (usingCpu) return make('CPU');
+  try { return await make('GPU'); } catch { return make('CPU'); }
+}
 const gk = createGKMode({
+  makeRefiner,
   canvas: el.canvas,
   settings,
   save,

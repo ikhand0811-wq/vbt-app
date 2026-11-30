@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" sizes="180x180" href="icons/icon-180.png">
-  <link rel="stylesheet" href="style.css?v=12">
+  <link rel="stylesheet" href="style.css?v=14">
 </head>
 <body>
   <header class="bar" id="settings">
@@ -69,6 +69,11 @@
         <button type="button" id="openHelp3" class="quiet">はじめての方：使い方を見る</button>
       </div>
       <div id="countdown" class="countdown" hidden></div>
+      <div id="gkRefineBox" class="gkRefineBox" hidden>
+        <p id="gkRefineText">高精度で解析し直しています…</p>
+        <progress id="gkRefineProg" max="1" value="0"></progress>
+        <button type="button" id="gkRefineSkip" class="quiet">やめて、その場の検出を使う</button>
+      </div>
 
       <!-- GKモード：止める・コマ送り・印付け -->
       <div id="gkBar" class="gkBar" hidden>
@@ -147,8 +152,10 @@
               <option value="5">5コマまで</option>
             </select>
           </label>
+          <label class="gkCheck"><input id="gkRefine" type="checkbox"> 記録後に高精度で解析し直す</label>
           <span id="gkRate">検出率 —</span>
         </div>
+        <p id="gkModel" class="gkModel"></p>
         <div class="gkMetric gkMain">
           <span>動き出し（リリース＝0）</span>
           <b id="gkOnset">—</b>
@@ -272,6 +279,14 @@
         <li>できれば 60コマ/秒以上（30コマ/秒だと動き出しの誤差は ±33ms 程度）</li>
         <li>逆光を避ける</li>
       </ul>
+      <h3>骨格の精度を上げるしくみ</h3>
+      <ul>
+        <li>「記録後に高精度で解析し直す」がオンのとき（初期設定）、「■ 記録終了」のあとに、いちばん精度の高い骨格検出（heavy）で全コマを解析し直します。そのあいだ、進み具合が表示されます</li>
+        <li>解析し直すときは、ゴールの周りを切り出して検出するので、GK が大きく写ったのと同じ効果があります（ゴールを合わせていなければ画面全体）</li>
+        <li>初回は高精度モデル（約30MB）を読み込むため、少し時間がかかります。待ちたくないときは「やめて、その場の検出を使う」を押してください</li>
+        <li>どちらの場合も、関節の揺れを前後の両方向から抑えます。両方向から行うので、動き出しの時刻はずれません</li>
+        <li>どのモデルで出したかは、右側の「骨格：…」と、一覧CSVの pose_model 列に記録されます</li>
+      </ul>
       <h3>3D骨格</h3>
       <ul>
         <li>右側の3Dの人形は、止めているコマ（ライブ中は今）の姿勢です。ドラッグで回せます</li>
@@ -335,6 +350,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="app.js?v=13"></script>
+  <script type="module" src="app.js?v=14"></script>
 </body>
 </html>

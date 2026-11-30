@@ -68,6 +68,26 @@ export class GoalCalibration {
   toImage(g) { return applyHomography(this.toImageH, g); }
 }
 
+// ---- 高精度で解析し直すときの切り出し ----
+// ゴールの4隅（画像座標）から、GK が入りそうな範囲を切り出す。
+// GK はポストの外まで手足を伸ばし、ゴールより手前・奥にも動くので、ゴールより広めに取る。
+export function roiFromCorners(corners, width, height, { padX = 0.6, padTop = 0.6, padBottom = 0.35 } = {}) {
+  if (!corners) return { x: 0, y: 0, w: width, h: height };
+  const pts = Object.values(corners);
+  const minX = Math.min(...pts.map((p) => p.x)), maxX = Math.max(...pts.map((p) => p.x));
+  const minY = Math.min(...pts.map((p) => p.y)), maxY = Math.max(...pts.map((p) => p.y));
+  const gw = maxX - minX, gh = maxY - minY;
+  const x0 = Math.max(0, Math.floor(minX - gw * padX)), x1 = Math.min(width, Math.ceil(maxX + gw * padX));
+  const y0 = Math.max(0, Math.floor(minY - gh * padTop)), y1 = Math.min(height, Math.ceil(maxY + gh * padBottom));
+  if (x1 - x0 < 32 || y1 - y0 < 32) return { x: 0, y: 0, w: width, h: height };
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+// 切り出した画像の中の位置（0〜1）を、元の画像の座標に戻す
+export function mapFromRoi(p, roi) {
+  return [roi.x + p.x * roi.w, roi.y + p.y * roi.h, p.visibility ?? 1];
+}
+
 // ---- 骨格 ----
 const seen = (p, vis = VISIBLE) => Boolean(p) && (p[2] ?? 1) >= vis;
 
@@ -102,6 +122,32 @@ export function fillGaps(frames, { maxGap = FILL_MAX, visibility = VISIBLE } = {
         }
       }
       last = i;
+    }
+  }
+  return out;
+}
+
+// 記録した全コマの関節を、前後の両方向から揺れを抑える（動き出しの時刻がずれないように）。
+// 見えている度合いが基準未満の関節は使わず、そこで区切る。元の frames は変えない。
+export function smoothFrames(frames, { visibility = VISIBLE_NET, smoothSeries } = {}) {
+  const out = frames.map((f) => ({
+    ...f,
+    lm: f.lm ? f.lm.map((p) => (p ? [...p] : p)) : null,
+    world: f.world ? f.world.map((p) => (p ? [...p] : p)) : null,
+  }));
+  const times = frames.map((f) => f.t);
+  for (const [key, dims] of [['lm', [0, 1]], ['world', [0, 1, 2]]]) {
+    // world の見えている度合いは 4 番目
+    const visIdx = key === 'lm' ? 2 : 3;
+    for (let j = 0; j < 33; j++) {
+      for (const d of dims) {
+        const series = frames.map((f) => {
+          const p = f[key]?.[j];
+          return p && (p[visIdx] ?? 1) >= visibility ? p[d] : null;
+        });
+        const sm = smoothSeries(series, times);
+        sm.forEach((v, i) => { if (v !== null) out[i][key][j][d] = v; });
+      }
     }
   }
   return out;
@@ -270,7 +316,7 @@ export const SHOT_COLUMNS = [
   'n', 'recorded_at', 'result', 'goal_zone', 'consistency', 'fps',
   'stance_lateral_from_center_m', 'stance_height_m', 'movement_onset_ms',
   'com_dx_m', 'com_dy_m', 'reach_x_m', 'reach_y_m', 'reach_limb',
-  'pose_visibility_mean', 'occluded_frames', 'interpolated_frames', 'visibility_threshold', 'fill_max_frames', 'warnings', 'note',
+  'pose_visibility_mean', 'occluded_frames', 'interpolated_frames', 'visibility_threshold', 'fill_max_frames', 'pose_model', 'warnings', 'note',
 ];
 
 export function shotsCsv(records) {
@@ -282,7 +328,7 @@ export function shotsCsv(records) {
       a.com_displacement_m?.dx, a.com_displacement_m?.dy,
       a.reach_point_goal_m?.x, a.reach_point_goal_m?.y, a.reach_point_goal_m?.limb,
       a.quality?.pose_visibility_mean, a.quality?.occluded_frames, a.quality?.interpolated_frames,
-      a.quality?.visibility_threshold, a.quality?.fill_max_frames, (a.quality?.warnings ?? []).join(' / '), r.note,
+      a.quality?.visibility_threshold, a.quality?.fill_max_frames, r.pose_model, (a.quality?.warnings ?? []).join(' / '), r.note,
     ]);
   });
   return `${SHOT_COLUMNS.join(',')}\n${rows.join('\n')}\n`;
