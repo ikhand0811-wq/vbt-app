@@ -1,6 +1,7 @@
 import {
   zoneName, scaleFromStanding, Tracker, RepDetector, TrialDetector, SetTracker,
 } from './core.js?v=7';
+import { createGKMode } from './gkmode.js?v=13';
 
 const MP_VERSION = '0.10.14';
 const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
@@ -18,7 +19,7 @@ const $ = (id) => document.getElementById(id);
 const el = {
   camera: $('camera'), modeBar: $('modeBar'), modeBody: $('modeBody'), height: $('height'),
   floorOn: $('floorOn'), floor: $('floor'), lossOn: $('lossOn'), lossPct: $('lossPct'),
-  calibrate: $('calibrate'), ruler: $('ruler'), newSet: $('newSet'), testSound: $('testSound'),
+  calibrate: $('calibrate'), ruler: $('ruler'), modeGK: $('modeGK'), gkStatus: $('gkStatus'), newSet: $('newSet'), testSound: $('testSound'),
   video: $('video'), canvas: $('canvas'), overlay: $('overlay'), overlayText: $('overlayText'),
   start: $('start'), countdown: $('countdown'), poseStatus: $('poseStatus'),
   scaleStatus: $('scaleStatus'), fps: $('fps'), readout: $('readout'), bigLabel: $('bigLabel'),
@@ -26,6 +27,9 @@ const el = {
   listTitle: $('listTitle'), bestText: $('bestText'), list: $('list'), hint: $('hint'),
 };
 const ctx = el.canvas.getContext('2d');
+// GKモードで、カメラのコマを描いて骨格検出にかけるための見えないキャンバス
+const gkSrc = document.createElement('canvas');
+const gkSrcCtx = gkSrc.getContext('2d');
 
 // スマホ・タブレット単体で使っているか（背面カメラを使う）
 const isMobile = /iphone|ipad|ipod|android/i.test(navigator.userAgent)
@@ -64,6 +68,9 @@ function applySettingsToUi() {
   el.lossPct.value = settings.lossPct;
   el.modeBar.setAttribute('aria-checked', settings.mode === 'bar');
   el.modeBody.setAttribute('aria-checked', settings.mode === 'body');
+  el.modeGK.setAttribute('aria-checked', settings.mode === 'gk');
+  document.body.classList.toggle('mode-gk', settings.mode === 'gk');
+  if (typeof gk !== 'undefined') { if (settings.mode === 'gk') gk.activate(); else gk.deactivate(); }
   const bar = settings.mode === 'bar';
   el.bigLabel.textContent = bar ? '平均速度（直前のレップ）' : '最大速度（直前の試技）';
   el.hint.textContent = bar
@@ -218,7 +225,7 @@ function endGpuTrial(ok) {
 function stepGpuTrial(cpuResult) {
   if (!gpuTrial?.gpu) return;
   try {
-    const g = gpuTrial.gpu.detectForVideo(el.canvas, lastStamp).landmarks?.[0] ?? null;
+    const g = gpuTrial.gpu.detectForVideo(detectSource ?? el.canvas, lastStamp).landmarks?.[0] ?? null;
     if (g) gpuTrial.gpuHits++;
     if (cpuResult) gpuTrial.cpuHits++;
     if (gpuTrial.gpuHits >= 15) endGpuTrial(true);
@@ -229,14 +236,19 @@ function stepGpuTrial(cpuResult) {
 }
 
 // 1フレーム分の骨格を返す。続けて失敗したら CPU で作り直す。
-function detect(now) {
+let detectSource = null;
+let lastWorld = null;
+function detect(now, source = el.canvas) {
+  detectSource = source;
   if (!landmarker || rebuilding) return null;
   // 検出に渡す時刻は必ず増えていなければならない
   lastStamp = Math.max(lastStamp + 1, Math.round(now));
   try {
     // 動画そのものではなく、描画済みのキャンバスを渡す（Safari でも確実に読める）
     const began = performance.now();
-    const lms = landmarker.detectForVideo(el.canvas, lastStamp).landmarks?.[0] ?? null;
+    const res = landmarker.detectForVideo(source, lastStamp);
+    const lms = res.landmarks?.[0] ?? null;
+    lastWorld = res.worldLandmarks?.[0] ?? null; // 3D座標（GKモードの3D表示で使う）
     detectMs = detectMs ? detectMs * 0.9 + (performance.now() - began) * 0.1 : performance.now() - began;
     detectFailures = 0;
     poseError = null;
@@ -428,6 +440,21 @@ function onFrame(now, meta) {
   lastRawT = rawT;
   lastT = t;
 
+  // GKモードは別の画面で扱う（バー・体モードの処理には入らない）
+  if (settings.mode === 'gk') {
+    if (gkSrc.width !== vw || gkSrc.height !== vh) { gkSrc.width = vw; gkSrc.height = vh; }
+    gkSrcCtx.drawImage(el.video, 0, 0, vw, vh);
+    const gkLms = detect(now, gkSrc);
+    gk.onFrame(t, gkLms, gkSrc, gkLms ? lastWorld : null);
+    if (rebuilding) setStatus(el.poseStatus, '骨格検出：切り替え中…', 'ng');
+    else if (poseError) setStatus(el.poseStatus, `骨格検出：エラー（${poseError}）`, 'ng');
+    else if (landmarker) {
+      const hips = gkLms && seen(gkLms[HIP_L]) && seen(gkLms[HIP_R]);
+      setStatus(el.poseStatus, !gkLms ? '骨格検出：未検出' : hips ? '骨格検出：追跡中' : '骨格検出：腰が見えません', hips ? 'ok' : 'ng');
+    }
+    return;
+  }
+
   // 先に映像だけを描き、その絵から骨格を検出してから線を重ねる
   ctx.drawImage(el.video, 0, 0, vw, vh);
   const lms = detect(now);
@@ -573,9 +600,20 @@ function bindNumber(input, key, min, max) {
 el.start.addEventListener('click', start);
 el.modeBar.addEventListener('click', () => setMode('bar'));
 el.modeBody.addEventListener('click', () => setMode('body'));
+el.modeGK.addEventListener('click', () => setMode('gk'));
 el.calibrate.addEventListener('click', startCalibration);
 el.ruler.addEventListener('click', startRuler);
 el.canvas.addEventListener('click', onCanvasClick);
+// GKモード：ゴールの角のタップ、止める・ライブに戻す
+el.canvas.addEventListener('click', (ev) => {
+  if (settings.mode !== 'gk') return;
+  const r = el.canvas.getBoundingClientRect();
+  gk.onTap({ x: ((ev.clientX - r.left) / r.width) * el.canvas.width, y: ((ev.clientY - r.top) / r.height) * el.canvas.height });
+});
+window.addEventListener('keydown', (ev) => {
+  if (settings.mode !== 'gk' || ev.target.closest?.('input, select, textarea, dialog')) return;
+  gk.onKey(ev);
+});
 el.newSet.addEventListener('click', resetSet);
 $('newSet2').addEventListener('click', resetSet);
 $('openSettings').addEventListener('click', () => document.body.classList.add('settings-open'));
@@ -607,6 +645,22 @@ navigator.mediaDevices?.addEventListener?.('devicechange', () => { if (stream) l
 el.overlayText.textContent = isMobile
   ? 'スマホを横向きに固定し、選手の真横に置いてから、カメラを開始してください。'
   : 'カメラを選手の真横に固定してから、カメラを開始してください。\nパソコンの内蔵カメラでも、iPhone をカメラにしても使えます。';
+// 実際に届いているコマ数（GKモードの精度の表示に使う）
+function measuredFps() {
+  if (frameTimes.length < 6) return 0;
+  const span = frameTimes.at(-1) - frameTimes[0];
+  const got = span > 0 ? (frameTimes.length - 1) / span : 0;
+  // カメラの設定より多くは撮れないので、控えめな方を使う（誤差を小さく見せないため）
+  return cameraFps ? Math.min(got, cameraFps) : got;
+}
+const gk = createGKMode({
+  canvas: el.canvas,
+  settings,
+  save,
+  getFps: measuredFps,
+  setStatusText: (text, cls) => setStatus(el.gkStatus, text, cls),
+});
+
 applySettingsToUi();
 loadPose();
 

@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="theme-color" content="#0e1113">
   <title>VBT 速度計測</title>
-  <link rel="stylesheet" href="style.css?v=7">
+  <link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
   <header class="bar" id="settings">
@@ -18,28 +18,30 @@
       <div class="seg" role="radiogroup" aria-label="モード">
         <button type="button" id="modeBar" role="radio">バー</button>
         <button type="button" id="modeBody" role="radio">体</button>
+        <button type="button" id="modeGK" role="radio">GK</button>
       </div>
     </div>
 
-    <label class="field">身長
+    <label class="field vbt-only">身長
       <span class="unit"><input id="height" type="number" min="100" max="230" step="1" inputmode="numeric"> cm</span>
     </label>
 
-    <label class="field check">
+    <label class="field check vbt-only">
       <span><input id="floorOn" type="checkbox"> 下限速度</span>
       <span class="unit"><input id="floor" type="number" min="0" max="10" step="0.05" inputmode="decimal"> m/s</span>
     </label>
 
-    <label class="field check">
+    <label class="field check vbt-only">
       <span><input id="lossOn" type="checkbox"> 速度低下率</span>
       <span class="unit"><input id="lossPct" type="number" min="1" max="90" step="1" inputmode="numeric"> %</span>
     </label>
 
     <div class="actions">
-      <button type="button" id="calibrate" disabled>身長で合わせる</button>
-      <button type="button" id="ruler" disabled>長さで合わせる</button>
-      <button type="button" id="newSet" class="wide-only">新しいセット</button>
-      <button type="button" id="testSound" class="quiet">音のテスト</button>
+      <button type="button" id="calibrate" class="vbt-only" disabled>身長で合わせる</button>
+      <button type="button" id="ruler" class="vbt-only" disabled>長さで合わせる</button>
+      <button type="button" id="gkCalib" class="gk-only">ゴールを合わせる</button>
+      <button type="button" id="newSet" class="wide-only vbt-only">新しいセット</button>
+      <button type="button" id="testSound" class="quiet vbt-only">音のテスト</button>
       <button type="button" id="openHelp" class="quiet wide-only">使い方</button>
       <button type="button" id="closeSettings" class="primary compact-only">閉じる</button>
     </div>
@@ -52,7 +54,7 @@
 
       <div class="float compact-only">
         <button type="button" id="openSettings">設定</button>
-        <button type="button" id="newSet2">新しいセット</button>
+        <button type="button" id="newSet2" class="vbt-only">新しいセット</button>
         <button type="button" id="openHelp2">使い方</button>
       </div>
 
@@ -62,9 +64,34 @@
         <button type="button" id="openHelp3" class="quiet">はじめての方：使い方を見る</button>
       </div>
       <div id="countdown" class="countdown" hidden></div>
+
+      <!-- GKモード：止める・コマ送り・印付け -->
+      <div id="gkBar" class="gkBar" hidden>
+        <div class="gkRow">
+          <button type="button" id="gkRec" class="gkRecBtn">● 記録開始</button>
+          <button type="button" id="gkPlay">▶ 再生</button>
+          <div class="gkRates" role="radiogroup" aria-label="再生の速さ">
+            <button type="button" data-rate="1" role="radio">等速</button>
+            <button type="button" data-rate="0.5" role="radio">1/2</button>
+            <button type="button" data-rate="0.25" role="radio">1/4</button>
+          </div>
+          <button type="button" id="gkBack" aria-label="1コマ戻す">◀ 1コマ</button>
+          <button type="button" id="gkFwd" aria-label="1コマ進める">1コマ ▶</button>
+          <span id="gkPos" class="gkPos"></span>
+          <span class="gkSpacer"></span>
+          <button type="button" id="gkRelease" class="markRelease">リリース</button>
+          <button type="button" id="gkArrival" class="markArrival">到達</button>
+          <button type="button" id="gkLive" class="quiet" hidden>ライブに戻る</button>
+        </div>
+        <div class="gkTimeline">
+          <input id="gkSeek" type="range" min="0" max="1" step="any" value="0" aria-label="コマの位置">
+          <div id="gkMarks" class="gkMarks"></div>
+        </div>
+      </div>
       <div class="status">
         <span id="poseStatus">骨格検出：読み込み中…</span>
-        <span id="scaleStatus">換算：未設定</span>
+        <span id="scaleStatus" class="vbt-only">換算：未設定</span>
+        <span id="gkStatus" class="gk-only"></span>
         <span id="fps"></span>
       </div>
     </section>
@@ -86,6 +113,84 @@
       </div>
       <ol id="list" class="list"></ol>
       <p id="hint" class="hint"></p>
+
+      <!-- GKモードの結果 -->
+      <div id="gkPanel" class="gkPanel" hidden>
+        <canvas id="gkGoal" width="300" height="214" aria-label="ゴール面の図"></canvas>
+        <div class="gk3dBox">
+          <canvas id="gk3d" width="300" height="260" aria-label="3D骨格（ドラッグで回転）"></canvas>
+          <div class="gkViews" role="radiogroup" aria-label="3Dの向き">
+            <button type="button" data-view="shooter" role="radio">シューター側</button>
+            <button type="button" data-view="camera" role="radio">カメラ側</button>
+            <button type="button" data-view="side" role="radio">横</button>
+            <button type="button" data-view="top" role="radio">上</button>
+          </div>
+          <p id="gk3dNote" class="gk3dNote">ドラッグで回せます。前後方向は推定値で、左右・上下より誤差が大きくなります。</p>
+        </div>
+        <div class="gkSettings">
+          <label>撮り方
+            <select id="gkVis">
+              <option value="0.5">標準</option>
+              <option value="0.3">ネット越し</option>
+            </select>
+          </label>
+          <label>欠けを補う
+            <select id="gkFill">
+              <option value="0">補わない</option>
+              <option value="2">2コマまで</option>
+              <option value="3">3コマまで</option>
+              <option value="5">5コマまで</option>
+            </select>
+          </label>
+          <span id="gkRate">検出率 —</span>
+        </div>
+        <div class="gkMetric gkMain">
+          <span>動き出し（リリース＝0）</span>
+          <b id="gkOnset">—</b>
+          <small id="gkOnsetNote"></small>
+        </div>
+        <dl class="gkMetrics">
+          <dt>構えの位置</dt><dd id="gkStance">—</dd>
+          <dt>重心の移動</dt><dd id="gkDisp">—</dd>
+          <dt>到達点</dt><dd id="gkReach">—</dd>
+        </dl>
+        <ul id="gkWarn" class="gkWarn"></ul>
+
+        <div class="gkInput">
+          <div class="gkSeg" role="radiogroup" aria-label="結果">
+            <button type="button" data-gk="result" data-value="セーブ" role="radio">セーブ</button>
+            <button type="button" data-gk="result" data-value="失点" role="radio">失点</button>
+            <button type="button" data-gk="result" data-value="枠外" role="radio">枠外</button>
+          </div>
+          <div class="gkZones" role="radiogroup" aria-label="コース（シューターから見た向き）">
+            <button type="button" data-gk="goal_zone" data-value="TL">TL</button>
+            <button type="button" data-gk="goal_zone" data-value="TC">TC</button>
+            <button type="button" data-gk="goal_zone" data-value="TR">TR</button>
+            <button type="button" data-gk="goal_zone" data-value="ML">ML</button>
+            <button type="button" data-gk="goal_zone" data-value="MC">MC</button>
+            <button type="button" data-gk="goal_zone" data-value="MR">MR</button>
+            <button type="button" data-gk="goal_zone" data-value="BL">BL</button>
+            <button type="button" data-gk="goal_zone" data-value="BC">BC</button>
+            <button type="button" data-gk="goal_zone" data-value="BR">BR</button>
+          </div>
+          <div class="gkSeg" role="radiogroup" aria-label="整合性">
+            <span class="gkLabel">整合性</span>
+            <button type="button" data-gk="consistency" data-value="○" role="radio">○</button>
+            <button type="button" data-gk="consistency" data-value="△" role="radio">△</button>
+            <button type="button" data-gk="consistency" data-value="×" role="radio">×</button>
+          </div>
+          <button type="button" id="gkRecord" class="primary" disabled>この1本を記録</button>
+        </div>
+
+        <div class="listHead"><span>記録した一覧</span></div>
+        <ol id="gkList" class="gkList"></ol>
+        <div class="gkCsv">
+          <button type="button" id="gkCsvShots" disabled>一覧CSV</button>
+          <button type="button" id="gkCsvJoints" disabled>関節座標CSV</button>
+          <button type="button" id="gkClear" class="quiet" disabled>一覧を消す</button>
+        </div>
+        <p id="gkHint" class="hint">ゴール裏の中央・高さ約2〜2.5mから、ゴール全体とGKの全身が入るように撮ってください。</p>
+      </div>
     </aside>
   </main>
 
@@ -151,7 +256,52 @@
         <tr><th></th><th>追う場所</th><th>主な数値</th><th>向いている種目</th></tr>
         <tr><th>バー</th><td>両手首の中点</td><td>1レップの平均速度</td><td>スクワット、ベンチプレス、デッドリフト</td></tr>
         <tr><th>体</th><td>腰の中心</td><td>1試技の最大速度</td><td>ジャンプ、短い移動</td></tr>
+        <tr><th>GK</th><td>GKの全身</td><td>動き出しのタイミング（ms）</td><td>シュートに対するGKの反応</td></tr>
       </table>
+
+      <h2>GKモード</h2>
+      <p>シュート1本ごとに、GKの動き出しのタイミング、構えの位置、重心の移動、手足の到達点を出します。</p>
+      <h3>撮り方</h3>
+      <ul>
+        <li>ゴール裏の中央、高さ約2〜2.5mにカメラを固定し、ゴール全体とGKの全身を入れる</li>
+        <li>できれば 60コマ/秒以上（30コマ/秒だと動き出しの誤差は ±33ms 程度）</li>
+        <li>逆光を避ける</li>
+      </ul>
+      <h3>3D骨格</h3>
+      <ul>
+        <li>右側の3Dの人形は、止めているコマ（ライブ中は今）の姿勢です。ドラッグで回せます</li>
+        <li>「シューター側・カメラ側・横・上」で向きを切り替えられます。横や上から見ると、ゴール裏の映像では分かりにくい前後の動き（前に出ているか、体が開いているか）を確かめられます</li>
+        <li>オレンジが GK 本人の左半身、青が右半身です。止めて別のコマを見ているときは、リリースのコマの姿勢を薄いオレンジで重ねます</li>
+        <li>3D座標は1台のカメラの映像からの推定値です。<b>前後方向は誤差が大きい</b>ので、姿勢の確認に使ってください。構えの位置や到達点は、ゴール面の図の値を使います</li>
+        <li>関節座標CSVには3D座標（world_x_m、world_y_m、world_z_m。腰が原点、y が上、z がシューターの方向）も入ります</li>
+      </ul>
+      <h3>ネット越しに撮るとき</h3>
+      <ul>
+        <li>「撮り方」を<b>ネット越し</b>にすると、網で見えにくくなった関節も使います（見えている度合いの基準を 0.5 → 0.3 に下げます）</li>
+        <li>「欠けを補う」で、網で一瞬見えなくなったコマを前後のコマから補います（初期値は3コマまで。30コマ/秒で0.1秒）。それより長い欠けは補わず「—」になります</li>
+        <li>補ったコマは、警告と CSV（一覧の interpolated_frames、関節座標の interpolated 列）に記録されます</li>
+        <li>右側の<b>検出率</b>を見ながらカメラの位置を決めてください。90%以上が目安です。網目がくっきり写る近さは避け、白い網と暗い背景の組み合わせ・逆光にも注意してください</li>
+      </ul>
+      <h3>手順</h3>
+      <ol>
+        <li>モードを「GK」にし、「ゴールを合わせる」を押して、画面に映ったゴールの<b>左上・右上・左下・右下</b>の順にタップする（黄色い枠がゴールに重なればOK）</li>
+        <li>シューターが構える前に「<b>● 記録開始</b>」を押す（リリース前の動きを見るため、リリースの<b>1秒以上前</b>から記録してください。最長60秒）</li>
+        <li>シュートのあと「<b>■ 記録終了</b>」を押すと、その記録を見返せます</li>
+        <li>「▶ 再生」（等速・1/2・1/4）や「1コマ」ボタン、バーで見て、<b>シューターの手からボールが離れたコマ</b>で「リリース」、<b>ボールがGKかゴールに届いたコマ</b>で「到達」を押す</li>
+        <li>右側に指標が出る。結果・コース・整合性を選んで「この1本を記録」。同じ記録の中に別のシュートがあれば、続けて印を付けられます</li>
+        <li>次を撮るときは「● 撮り直す」、映すだけに戻るときは「ライブに戻る」</li>
+        <li>キーボード：Enter で記録開始／終了、スペースで再生／停止、← → で1コマ送り、R でリリース、A で到達、Esc でライブに戻る</li>
+        <li>練習の最後に「一覧CSV」「関節座標CSV」で書き出す（ページを閉じると一覧は消えます）</li>
+      </ol>
+      <h3>数値の見方</h3>
+      <ul>
+        <li><b>動き出し</b>：リリースを 0ms として、重心（左右の腰の中点）が動き始めた時刻。マイナスはリリースより前。研究では熟練GKはリリースの約190ms前に動き出すと報告されています</li>
+        <li><b>構えの位置</b>：リリースの時点の重心の、ゴール中央からの左右のずれ</li>
+        <li><b>重心の移動</b>：動き出しから到達までに重心が動いた向きと量</li>
+        <li><b>到達点</b>：到達の前後で、いちばん遠くまで届いた手足と、ゴール面上の位置</li>
+        <li>左右とコースは<b>シューターから見た向き</b>です。手足の左右は GK 本人から見た左右です</li>
+        <li>骨格が見えていないなど、正しく出せないときは「—」と理由を表示し、推測では埋めません</li>
+      </ul>
 
       <h2>アラート</h2>
       <ul>
@@ -180,6 +330,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="app.js?v=7"></script>
+  <script type="module" src="app.js?v=13"></script>
 </body>
 </html>
