@@ -1,8 +1,8 @@
 import {
   zoneName, scaleFromStanding, Tracker, RepDetector, TrialDetector, SetTracker,
 } from './core.js?v=7';
-import { OneEuro2D } from './filters.js?v=17';
-import { createGKMode } from './gkmode.js?v=17';
+import { OneEuro2D } from './filters.js?v=18';
+import { createGKMode } from './gkmode.js?v=18';
 
 const MP_VERSION = '0.10.14';
 const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
@@ -450,7 +450,8 @@ function onFrame(now, meta) {
   if (settings.mode === 'gk') {
     if (gkSrc.width !== vw || gkSrc.height !== vh) { gkSrc.width = vw; gkSrc.height = vh; }
     gkSrcCtx.drawImage(el.video, 0, 0, vw, vh);
-    const gkLms = detect(now, gkSrc);
+    // 記録後の解析中は、その場の検出を休んで解析に計算を回す
+    const gkLms = gk.state() === 'analyzing' ? null : detect(now, gkSrc);
     gk.onFrame(t, gkLms, gkSrc, gkLms ? lastWorld : null);
     if (rebuilding) setStatus(el.poseStatus, '骨格検出：切り替え中…', 'ng');
     else if (poseError) setStatus(el.poseStatus, `骨格検出：エラー（${poseError}）`, 'ng');
@@ -721,6 +722,7 @@ async function makeRefiner() {
 }
 const gk = createGKMode({
   makeRefiner,
+  isCpu: () => usingCpu,
   canvas: el.canvas,
   settings,
   save,

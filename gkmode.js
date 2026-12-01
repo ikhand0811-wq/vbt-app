@@ -2,10 +2,10 @@
 import {
   GoalCalibration, analyzeShot, comOf, shotsCsv, jointsCsv, GOAL_W, GOAL_H, LIMBS, LIMB_NAMES, VISIBLE,
   fillGaps, VISIBLE_NET, FILL_MAX, roiFromCorners, mapFromRoi, smoothFrames, cornersFromLines, LINE_KEYS,
-} from './gk.js?v=17';
-import { worldOf, project, VIEWS } from './gk3d.js?v=17';
-import { smoothSeries } from './filters.js?v=17';
-import { saveShot, listSummaries, loadShots, deleteShots, packShots, unpackShots, storageEstimate, FILE_EXT } from './gkstore.js?v=17';
+} from './gk.js?v=18';
+import { worldOf, project, VIEWS } from './gk3d.js?v=18';
+import { smoothSeries } from './filters.js?v=18';
+import { saveShot, listSummaries, loadShots, deleteShots, packShots, unpackShots, storageEstimate, FILE_EXT } from './gkstore.js?v=18';
 
 const REC_MAX_SEC = 60;           // 1回の記録の最長（秒）
 const IMAGE_LONG_SIDE = 640;      // 見返し用に貯める画像の大きさ
@@ -25,7 +25,7 @@ const LINE_NAMES = ['左ポスト', '右ポスト', 'クロスバー', 'ゴー�
 const $ = (id) => document.getElementById(id);
 
 // makeRefiner：高精度モデル（heavy）の骨格検出を作って返す（app.js から）。使えなければ null
-export function createGKMode({ canvas, settings, save, getFps, setStatusText, makeRefiner }) {
+export function createGKMode({ canvas, settings, save, getFps, setStatusText, makeRefiner, isCpu = () => false }) {
   const ctx = canvas.getContext('2d');
   const ui = Object.fromEntries([
     'gkPanel', 'gkBar', 'gkCalib', 'gkCalibLines', 'gkStatus', 'gkRec', 'gkLive', 'gkPlay', 'gkBack', 'gkFwd', 'gkSeek', 'gkMarks',
@@ -61,7 +61,10 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
   let refiner = null;            // 高精度モデル（一度作ったら使い回す）
   let refinerTs = 0;             // 高精度モデルに渡す時刻（増え続けないといけない）
   let skipRefine = false;
-  const refineOn = () => settings.gkRefine !== false;
+  // CPU で骨格を出している端末（Safari など）では高精度の解析し直しに数分かかるので、初めはオフにする
+  const refineOn = () => settings.gkRefine ?? !isCpu();
+  let refinerLoading = null;     // 高精度モデルを読み込み中の約束（やめても読み込みは続け、次に使う）
+  let wakeSkip = null;           // 「やめる」を押したら、読み込み待ちをすぐ終わらせる
   let marks = { release: null, arrival: null };
   let analysis = null;
   let analysisError = null;
@@ -79,6 +82,7 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
   // ---- 表示の切り替え ----
   function activate() {
     active = true;
+    ui.gkRefine.checked = refineOn();
     ui.gkPanel.hidden = false;
     ui.gkBar.hidden = false;
     updateStatus();
@@ -86,7 +90,7 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
   }
 
   function deactivate() {
-    if (state === 'analyzing') skipRefine = true;
+    if (state === 'analyzing') stopRefine();
     active = false;
     state = 'live';
     playing = false;
@@ -177,9 +181,14 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
     ui.gkRefineText.textContent = '高精度モデルを準備中…（初回は約30MBを読み込みます）';
     updateBar();
     let used = false;
-    try {
-      refiner ??= await makeRefiner?.();
-    } catch (err) { console.error(err); refiner = null; }
+    if (!refiner) {
+      refinerLoading ??= Promise.resolve(makeRefiner?.())
+        .then((r) => { refiner = r ?? null; })
+        .catch((err) => { console.error(err); })
+        .finally(() => { refinerLoading = null; });
+      await Promise.race([refinerLoading, new Promise((r) => { wakeSkip = r; })]);
+      wakeSkip = null;
+    }
     if (refiner && !skipRefine) {
       used = true;
       for (let i = 0; i < frames.length; i++) {
@@ -216,7 +225,7 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
     await waitImages();
     frames = smoothFrames(frames, { visibility: VISIBLE_NET, smoothSeries });
     ui.gkRefineBox.hidden = true;
-    ui.gkModel.textContent = `骨格：${used ? '高精度モデルで解析済み・揺れ補正あり' : refineOn() && !refiner ? '高精度モデルを読み込めなかったため、その場の検出・揺れ補正あり' : 'その場の検出・揺れ補正あり'}`;
+    ui.gkModel.textContent = `骨格：${used ? '高精度モデルで解析済み・揺れ補正あり' : skipRefine ? 'その場の検出（高精度の解析はやめました）・揺れ補正あり' : refineOn() && !refiner ? '高精度モデルを読み込めなかったため、その場の検出・揺れ補正あり' : 'その場の検出・揺れ補正あり'}`;
     enterReview();
   }
 
@@ -493,8 +502,7 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
 
   function updateBar() {
     const review = state === 'review';
-    ui.gkRec.textContent = state === 'rec' ? '■ 記録終了' : review ? '● 撮り直す' : '● 記録開始';
-    ui.gkRec.disabled = state === 'analyzing';
+    ui.gkRec.textContent = state === 'rec' ? '■ 記録終了' : review ? '● 撮り直す' : state === 'analyzing' ? '⏭ 解析をやめて見返す' : '● 記録開始';
     ui.gkRec.classList.toggle('recording', state === 'rec');
     ui.gkLive.hidden = !review;
     for (const b of [ui.gkPlay, ui.gkBack, ui.gkFwd, ui.gkSeek]) b.disabled = !review;
@@ -567,8 +575,14 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
     updateBar();
   }
 
+  function stopRefine() {
+    skipRefine = true;
+    ui.gkRefineText.textContent = 'やめています…';
+    wakeSkip?.();
+  }
+
   function toggleRec() {
-    if (state === 'analyzing') return;
+    if (state === 'analyzing') { stopRefine(); return; }
     if (state === 'rec') stopRec(); else startRec();
   }
 
@@ -988,7 +1002,7 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
   setView('shooter');
   ui.gkRefine.checked = refineOn();
   ui.gkRefine.addEventListener('change', () => { settings.gkRefine = ui.gkRefine.checked; save(); });
-  ui.gkRefineSkip.addEventListener('click', () => { skipRefine = true; ui.gkRefineText.textContent = 'やめています…'; });
+  ui.gkRefineSkip.addEventListener('click', stopRefine);
   ui.gkVis.value = String(vis());
   ui.gkFill.value = String(fillMax());
   ui.gkVis.addEventListener('change', () => { settings.gkVis = Number(ui.gkVis.value); save(); recent.length = 0; compute(); });
