@@ -68,12 +68,55 @@ export class GoalCalibration {
   toImage(g) { return applyHomography(this.toImageH, g); }
 }
 
+// ---- 線で合わせる ----
+// ゴールの4辺（左ポスト・右ポスト・クロスバー・ゴールライン）の見えている所を2点ずつ取り、
+// 線をのばして交わる所を角とする。角が画面の外にあっても求められる。
+export const LINE_KEYS = ['left', 'right', 'top', 'bottom'];
+
+export function lineIntersect([a, b], [c, d]) {
+  const r = { x: b.x - a.x, y: b.y - a.y }, s = { x: d.x - c.x, y: d.y - c.y };
+  const den = r.x * s.y - r.y * s.x;
+  if (Math.abs(den) < 1e-9) return null;
+  const t = ((c.x - a.x) * s.y - (c.y - a.y) * s.x) / den;
+  return { x: a.x + t * r.x, y: a.y + t * r.y };
+}
+
+// lines: { left: [p, q], right, top, bottom }（画像座標）。width/height は画面の大きさ（のばしすぎの確認用）
+export function cornersFromLines(lines, width, height) {
+  const size = Math.max(width, height);
+  const names = { left: '左ポスト', right: '右ポスト', top: 'クロスバー', bottom: 'ゴールライン' };
+  for (const k of LINE_KEYS) {
+    const [p, q] = lines[k] ?? [];
+    if (!p || !q || Math.hypot(q.x - p.x, q.y - p.y) < size * 0.02) {
+      throw new Error(`「${names[k]}」の2点が近すぎます。線の上で離れた2か所をタップしてください`);
+    }
+  }
+  // ポストと横の線がほぼ平行だと交わる所が定まらない（20°未満は不可）
+  const sinAngle = (l1, l2) => {
+    const u = { x: l1[1].x - l1[0].x, y: l1[1].y - l1[0].y }, v = { x: l2[1].x - l2[0].x, y: l2[1].y - l2[0].y };
+    return Math.abs(u.x * v.y - u.y * v.x) / (Math.hypot(u.x, u.y) * Math.hypot(v.x, v.y));
+  };
+  const corners = {};
+  const pairs = { topLeft: ['left', 'top'], topRight: ['right', 'top'], bottomLeft: ['left', 'bottom'], bottomRight: ['right', 'bottom'] };
+  for (const [key, [v, h]] of Object.entries(pairs)) {
+    const p = sinAngle(lines[v], lines[h]) > Math.sin(Math.PI / 9) ? lineIntersect(lines[v], lines[h]) : null;
+    if (!p) throw new Error(`「${names[v]}」と「${names[h]}」がほぼ平行で、角を求められません。タップし直してください`);
+    // 画面の大きさの2倍より遠くまでのばすと誤差が大きすぎる
+    if (p.x < -size * 2 || p.x > width + size * 2 || p.y < -size * 2 || p.y > height + size * 2) {
+      throw new Error('求めた角が画面から離れすぎています。カメラを下げるか、超広角にしてください');
+    }
+    corners[key] = p;
+  }
+  return corners;
+}
+
 // ---- 高精度で解析し直すときの切り出し ----
 // ゴールの4隅（画像座標）から、GK が入りそうな範囲を切り出す。
 // GK はポストの外まで手足を伸ばし、ゴールより手前・奥にも動くので、ゴールより広めに取る。
 export function roiFromCorners(corners, width, height, { padX = 0.6, padTop = 0.6, padBottom = 0.35 } = {}) {
   if (!corners) return { x: 0, y: 0, w: width, h: height };
-  const pts = Object.values(corners);
+  // 角が画面の外にあるときは、画面の端に寄せてから範囲を決める
+  const pts = Object.values(corners).map((p) => ({ x: Math.min(width, Math.max(0, p.x)), y: Math.min(height, Math.max(0, p.y)) }));
   const minX = Math.min(...pts.map((p) => p.x)), maxX = Math.max(...pts.map((p) => p.x));
   const minY = Math.min(...pts.map((p) => p.y)), maxY = Math.max(...pts.map((p) => p.y));
   const gw = maxX - minX, gh = maxY - minY;

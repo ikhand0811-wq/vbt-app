@@ -1,8 +1,8 @@
 import {
   zoneName, scaleFromStanding, Tracker, RepDetector, TrialDetector, SetTracker,
 } from './core.js?v=7';
-import { OneEuro2D } from './filters.js?v=15';
-import { createGKMode } from './gkmode.js?v=15';
+import { OneEuro2D } from './filters.js?v=16';
+import { createGKMode } from './gkmode.js?v=16';
 
 const MP_VERSION = '0.10.14';
 const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
@@ -504,8 +504,31 @@ async function listCameras() {
   el.camera.textContent = '';
   for (const d of devices) el.camera.append(new Option(d.label || 'カメラ', d.deviceId));
   el.camera.disabled = devices.length === 0;
+  cameraList = devices;
   return devices;
 }
+
+// GKモードはゴールのすぐ後ろから撮ることが多いので、iPhone・iPad では超広角（0.5倍）を優先する。
+// GKモードで自分でカメラを選んだときは、そのカメラを覚えて使う。
+const ULTRA_WIDE = /超広角|ultra ?wide/i;
+let cameraList = [];
+function gkCameraId() {
+  const saved = cameraList.find((d) => d.deviceId === settings.gkCameraId);
+  if (saved) return saved.deviceId;
+  if (isMobile) return cameraList.find((d) => ULTRA_WIDE.test(d.label))?.deviceId ?? null;
+  return null;
+}
+
+// モードを切り替えたとき、そのモードで使うカメラに替える
+async function switchCameraForMode() {
+  if (!stream) return;
+  const current = stream.getVideoTracks()[0]?.getSettings().deviceId;
+  const want = settings.mode === 'gk' ? (gkCameraId() ?? settings.cameraId ?? current) : (settings.cameraId || vbtCameraId || current);
+  if (!want || want === current) return;
+  try { await openCamera(want); } catch (err) { console.error(err); return; }
+  el.camera.value = want;
+}
+let vbtCameraId = null;   // VBTモードで使っていたカメラ（選び直していなくても戻せるように）
 
 async function openCamera(deviceId) {
   stream?.getTracks().forEach((tr) => tr.stop());
@@ -560,7 +583,8 @@ async function start() {
     const iphone = isMobile ? null : devices.find((d) => /iphone/i.test(d.label))
       ?? devices.find((d) => d.label && !/facetime|built-?in|内蔵|desk ?view|デスクビュー/i.test(d.label));
     const saved = devices.find((d) => d.deviceId === settings.cameraId);
-    const want = saved?.deviceId ?? iphone?.deviceId ?? current;
+    vbtCameraId = saved?.deviceId ?? iphone?.deviceId ?? current;
+    const want = settings.mode === 'gk' ? (gkCameraId() ?? vbtCameraId) : vbtCameraId;
     if (want && want !== current) await openCamera(want);
     el.camera.value = want ?? '';
     el.calibrate.disabled = false;
@@ -592,8 +616,11 @@ document.addEventListener('visibilitychange', () => {
 function setMode(mode) {
   if (settings.mode === mode) return;
   pointFilter.reset();
+  const wasGK = settings.mode === 'gk';
+  if (!wasGK) vbtCameraId = stream?.getVideoTracks()[0]?.getSettings().deviceId ?? vbtCameraId;
   settings.mode = mode;
   save();
+  if (wasGK !== (mode === 'gk')) switchCameraForMode();
   applySettingsToUi();
   resetSet();
   tracker = new Tracker();
@@ -629,7 +656,7 @@ $('newSet2').addEventListener('click', resetSet);
 $('openSettings').addEventListener('click', () => document.body.classList.add('settings-open'));
 $('closeSettings').addEventListener('click', () => document.body.classList.remove('settings-open'));
 // 縮尺合わせは映像を見ながら行うので、押したら設定を閉じる
-for (const id of ['calibrate', 'ruler']) $(id).addEventListener('click', () => document.body.classList.remove('settings-open'));
+for (const id of ['calibrate', 'ruler', 'gkCalib', 'gkCalibLines']) $(id).addEventListener('click', () => document.body.classList.remove('settings-open'));
 const help = $('help');
 for (const id of ['openHelp', 'openHelp2', 'openHelp3']) $(id).addEventListener('click', () => help.showModal());
 $('closeHelp').addEventListener('click', () => help.close());
@@ -641,9 +668,12 @@ bindNumber(el.height, 'heightCm', 100, 230);
 bindNumber(el.floor, 'floor', 0, 10);
 bindNumber(el.lossPct, 'lossPct', 1, 90);
 el.camera.addEventListener('change', async () => {
-  settings.cameraId = el.camera.value;
+  const id = el.camera.value;
+  if (settings.mode === 'gk') settings.gkCameraId = id;   // GKモードで選んだカメラは別に覚える
+  else { settings.cameraId = id; vbtCameraId = id; }
   save();
-  try { await openCamera(settings.cameraId); } catch (err) { console.error(err); showOverlay('このカメラを開けませんでした。'); }
+  try { await openCamera(id); } catch (err) { console.error(err); showOverlay('このカメラを開けませんでした。'); }
+  if (settings.mode === 'gk') return;   // VBTの換算はそのまま
   // カメラが変わると映り方が変わるので換算をやり直す
   scale = null;
   ruler = null;

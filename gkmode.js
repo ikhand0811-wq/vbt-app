@@ -1,11 +1,11 @@
 // GKモードの画面と操作。計算は gk.js、カメラと骨格検出は app.js が受け持つ。
 import {
   GoalCalibration, analyzeShot, comOf, shotsCsv, jointsCsv, GOAL_W, GOAL_H, LIMBS, LIMB_NAMES, VISIBLE,
-  fillGaps, VISIBLE_NET, FILL_MAX, roiFromCorners, mapFromRoi, smoothFrames,
-} from './gk.js?v=15';
-import { worldOf, project, VIEWS } from './gk3d.js?v=15';
-import { smoothSeries } from './filters.js?v=15';
-import { saveShot, listSummaries, loadShots, deleteShots, packShots, unpackShots, storageEstimate, FILE_EXT } from './gkstore.js?v=15';
+  fillGaps, VISIBLE_NET, FILL_MAX, roiFromCorners, mapFromRoi, smoothFrames, cornersFromLines, LINE_KEYS,
+} from './gk.js?v=16';
+import { worldOf, project, VIEWS } from './gk3d.js?v=16';
+import { smoothSeries } from './filters.js?v=16';
+import { saveShot, listSummaries, loadShots, deleteShots, packShots, unpackShots, storageEstimate, FILE_EXT } from './gkstore.js?v=16';
 
 const REC_MAX_SEC = 60;           // 1回の記録の最長（秒）
 const IMAGE_LONG_SIDE = 640;      // 見返し用に貯める画像の大きさ
@@ -20,6 +20,7 @@ const BONES = [
 ];
 const CORNER_NAMES = ['左上', '右上', '左下', '右下'];
 const CORNER_KEYS = ['topLeft', 'topRight', 'bottomLeft', 'bottomRight'];
+const LINE_NAMES = ['左ポスト', '右ポスト', 'クロスバー', 'ゴールライン（床の線）'];
 
 const $ = (id) => document.getElementById(id);
 
@@ -27,7 +28,7 @@ const $ = (id) => document.getElementById(id);
 export function createGKMode({ canvas, settings, save, getFps, setStatusText, makeRefiner }) {
   const ctx = canvas.getContext('2d');
   const ui = Object.fromEntries([
-    'gkPanel', 'gkBar', 'gkCalib', 'gkStatus', 'gkRec', 'gkLive', 'gkPlay', 'gkBack', 'gkFwd', 'gkSeek', 'gkMarks',
+    'gkPanel', 'gkBar', 'gkCalib', 'gkCalibLines', 'gkStatus', 'gkRec', 'gkLive', 'gkPlay', 'gkBack', 'gkFwd', 'gkSeek', 'gkMarks',
     'gkRelease', 'gkArrival', 'gkPos', 'gkGoal', 'gkOnset', 'gkOnsetNote', 'gkStance', 'gkDisp',
     'gkReach', 'gkWarn', 'gkRecord', 'gkList', 'gkLibOpen', 'gkSavedCount', 'gkHint',
     'gkLib', 'gkLibClose', 'gkLibList', 'gkLibAll', 'gkLibImport', 'gkLibFile', 'gkLibExport', 'gkLibCsv', 'gkLibJoints', 'gkLibDelete', 'gkLibInfo',
@@ -47,7 +48,7 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
 
   let active = false;
   let calib = null;
-  let calibrating = null;        // { pts: [] }
+  let calibrating = null;        // { mode: 'corners' | 'lines', pts: [] }
   let frames = [];               // 記録したコマ { t, lm: [[x,y,v]×33] | null, world, blob, w, h }
   let inflight = 0;
   let state = 'live';            // 'live'（映すだけ）| 'rec'（記録中）| 'review'（記録を見返す）
@@ -96,7 +97,10 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
   }
 
   function updateStatus() {
-    if (calibrating) {
+    if (calibrating?.mode === 'lines') {
+      const n = calibrating.pts.length;
+      setStatusText(`ゴール：「${LINE_NAMES[Math.floor(n / 2)]}」の見えている所を${n % 2 ? 'もう1か所（離れた所）' : '1か所'}タップ（${n + 1}/8）`, 'ng');
+    } else if (calibrating) {
       setStatusText(`ゴール：画面で見て「${CORNER_NAMES[calibrating.pts.length]}」の角をタップ（${calibrating.pts.length + 1}/4）`, 'ng');
     } else if (calib) {
       setStatusText('ゴール：設定済み', 'ok');
@@ -242,9 +246,24 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
   }
 
   // ---- 描画 ----
+  function drawEdgeArrow(p, unit) {
+    const cx = canvas.width / 2, cy = canvas.height / 2;
+    const dx = p.x - cx, dy = p.y - cy;
+    // 中心から角へ向かう線が画面の端と交わる所
+    const k = Math.min(Math.abs((canvas.width / 2 - unit * 10) / (dx || 1e-9)), Math.abs((canvas.height / 2 - unit * 10) / (dy || 1e-9)));
+    const x = cx + dx * k, y = cy + dy * k, ang = Math.atan2(dy, dx), r = unit * 8;
+    ctx.fillStyle = '#ffd23f';
+    ctx.beginPath();
+    ctx.moveTo(x + Math.cos(ang) * r, y + Math.sin(ang) * r);
+    ctx.lineTo(x + Math.cos(ang + 2.5) * r, y + Math.sin(ang + 2.5) * r);
+    ctx.lineTo(x + Math.cos(ang - 2.5) * r, y + Math.sin(ang - 2.5) * r);
+    ctx.closePath();
+    ctx.fill();
+  }
+
   function drawOverlay(lm, highlight = null) {
     const unit = Math.max(2, canvas.width / 400);
-    if (calib) {
+    if (calib && !calibrating) {
       const c = ['topLeft', 'topRight', 'bottomRight', 'bottomLeft'].map((k) => calib.corners[k]);
       ctx.strokeStyle = 'rgba(255, 210, 63, .9)';
       ctx.lineWidth = unit;
@@ -252,10 +271,27 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
       c.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y)));
       ctx.closePath();
       ctx.stroke();
+      // 画面の外にある角は、その方向を端に矢印で示す
+      for (const p of c) if (p.x < 0 || p.y < 0 || p.x > canvas.width || p.y > canvas.height) drawEdgeArrow(p, unit);
     }
     if (calibrating) {
       ctx.fillStyle = '#ffd23f';
       for (const p of calibrating.pts) { ctx.beginPath(); ctx.arc(p.x, p.y, unit * 4, 0, Math.PI * 2); ctx.fill(); }
+      if (calibrating.mode === 'lines') {
+        // 2点そろった辺は、画面の端までのばして描く
+        ctx.strokeStyle = 'rgba(255, 210, 63, .9)';
+        ctx.lineWidth = unit;
+        ctx.setLineDash([unit * 4, unit * 3]);
+        for (let i = 0; i + 1 < calibrating.pts.length; i += 2) {
+          const [a, b] = [calibrating.pts[i], calibrating.pts[i + 1]];
+          const len = Math.hypot(b.x - a.x, b.y - a.y) || 1, far = (canvas.width + canvas.height) * 2 / len;
+          ctx.beginPath();
+          ctx.moveTo(a.x - (b.x - a.x) * far, a.y - (b.y - a.y) * far);
+          ctx.lineTo(b.x + (b.x - a.x) * far, b.y + (b.y - a.y) * far);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+      }
     }
     if (!lm) return;
     ctx.strokeStyle = highlight ?? 'rgba(255,255,255,.6)';
@@ -869,11 +905,11 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
   };
 
   // ---- キャリブレーション ----
-  function startCalib() {
+  function startCalib(mode = 'corners') {
     if (state === 'analyzing') return;
     if (state !== 'live') backToLive();
     if (state !== 'live') return;
-    calibrating = { pts: [] };
+    calibrating = { mode, pts: [] };
     updateStatus();
   }
 
@@ -882,17 +918,20 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
     if (!active) return false;
     if (calibrating) {
       calibrating.pts.push(p);
-      if (calibrating.pts.length === 4) {
-        const corners = Object.fromEntries(CORNER_KEYS.map((k, i) => [k, calibrating.pts[i]]));
+      const lines = calibrating.mode === 'lines';
+      if (calibrating.pts.length === (lines ? 8 : 4)) {
+        const pts = calibrating.pts;
         calibrating = null;
         try {
+          const corners = lines
+            ? cornersFromLines(Object.fromEntries(LINE_KEYS.map((k, i) => [k, [pts[i * 2], pts[i * 2 + 1]]])), canvas.width, canvas.height)
+            : Object.fromEntries(CORNER_KEYS.map((k, i) => [k, pts[i]]));
           calib = new GoalCalibration(corners);
           settings.gkCorners = corners;
           save();
           compute();
         } catch (err) {
-          calib = null;
-          alert(err.message);
+          alert(err.message);   // 前のゴール設定はそのまま残す
         }
       }
       updateStatus();
@@ -917,7 +956,8 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
   }
 
   // ---- 割り当て ----
-  ui.gkCalib.addEventListener('click', startCalib);
+  ui.gkCalib.addEventListener('click', () => startCalib('corners'));
+  ui.gkCalibLines.addEventListener('click', () => startCalib('lines'));
   ui.gkRec.addEventListener('click', toggleRec);
   ui.gkLive.addEventListener('click', backToLive);
   ui.gkPlay.addEventListener('click', togglePlay);

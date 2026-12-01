@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" sizes="180x180" href="icons/icon-180.png">
-  <link rel="stylesheet" href="style.css?v=15">
+  <link rel="stylesheet" href="style.css?v=16">
 </head>
 <body>
   <header class="bar" id="settings">
@@ -45,6 +45,7 @@
       <button type="button" id="calibrate" class="vbt-only" disabled>身長で合わせる</button>
       <button type="button" id="ruler" class="vbt-only" disabled>長さで合わせる</button>
       <button type="button" id="gkCalib" class="gk-only">ゴールを合わせる</button>
+      <button type="button" id="gkCalibLines" class="gk-only">線で合わせる（角が映らないとき）</button>
       <button type="button" id="newSet" class="wide-only vbt-only">新しいセット</button>
       <button type="button" id="testSound" class="quiet vbt-only">音のテスト</button>
       <button type="button" id="openHelp" class="quiet wide-only">使い方</button>
@@ -307,6 +308,16 @@
         <li>3D座標は1台のカメラの映像からの推定値です。<b>前後方向は誤差が大きい</b>ので、姿勢の確認に使ってください。構えの位置や到達点は、ゴール面の図の値を使います</li>
         <li>関節座標CSVには3D座標（world_x_m、world_y_m、world_z_m。腰が原点、y が上、z がシューターの方向）も入ります</li>
       </ul>
+      <h3>ゴールと壁が近いとき（置き方の目安）</h3>
+      <ul>
+        <li>ゴール全体が画面に入る距離（ゴールラインから、カメラの高さ1m・横向き）は、<b>1倍のカメラで約3m、超広角（0.5倍）で約1.5m</b>です。ネットの奥行きが約1mあるので、超広角ならネットの後ろ50cmほどに置ければ入ります</li>
+        <li>iPhone・iPad でこのアプリを開いているときは、GKモードにすると<b>超広角のカメラに自動で切り替わります</b>（VBTモードに戻すと元のカメラに戻ります）。設定の「カメラ」で選び直すと、GKモードではそのカメラを使います</li>
+        <li>Mac に iPhone をつなぐ使い方（連係カメラ）では超広角を選べません。壁が近い体育館では、iPhone・iPad で直接このアプリを開いてください</li>
+        <li>カメラを切り替えたら、ゴールを合わせ直してください</li>
+        <li>角が画面からはみ出すときは、「<b>線で合わせる</b>」を使います。<b>左ポスト → 右ポスト → クロスバー → ゴールライン</b>の順に、それぞれ線の見えている所を<b>離れた2か所ずつ</b>タップします（全部で8回）。線をのばして角を計算するので、角が映っていなくても合わせられます。画面の外の角は、端の黄色い矢印で向きを示します</li>
+        <li>はみ出しが大きいほど誤差は増えます。高い所（ギャラリーや高い三脚）から斜め下に向けて撮るのも有効です</li>
+        <li>ゴールの数値は線で補えますが、<b>骨格を取るには GK の体が全部画面に入っている必要があります</b></li>
+      </ul>
       <h3>ネット越しに撮るとき</h3>
       <ul>
         <li>「撮り方」を<b>ネット越し</b>にすると、網で見えにくくなった関節も使います（見えている度合いの基準を 0.5 → 0.3 に下げます）</li>
@@ -316,7 +327,7 @@
       </ul>
       <h3>手順</h3>
       <ol>
-        <li>モードを「GK」にし、「ゴールを合わせる」を押して、画面に映ったゴールの<b>左上・右上・左下・右下</b>の順にタップする（黄色い枠がゴールに重なればOK）</li>
+        <li>モードを「GK」にし、「ゴールを合わせる」を押して、画面に映ったゴールの<b>左上・右上・左下・右下</b>の順にタップする（黄色い枠がゴールに重なればOK）。角が映らないときは「線で合わせる」</li>
         <li>シューターが構える前に「<b>● 記録開始</b>」を押す（リリース前の動きを見るため、リリースの<b>1秒以上前</b>から記録してください。最長60秒）</li>
         <li>シュートのあと「<b>■ 記録終了</b>」を押すと、その記録を見返せます</li>
         <li>「▶ 再生」（等速・1/2・1/4）や「1コマ」ボタン、バーで見て、<b>シューターの手からボールが離れたコマ</b>で「リリース」、<b>ボールがGKかゴールに届いたコマ</b>で「到達」を押す</li>
@@ -362,6 +373,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="app.js?v=15"></script>
+  <script type="module" src="app.js?v=16"></script>
 </body>
 </html>
