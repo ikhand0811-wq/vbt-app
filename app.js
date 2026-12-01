@@ -1,8 +1,8 @@
 import {
   zoneName, scaleFromStanding, Tracker, RepDetector, TrialDetector, SetTracker,
 } from './core.js?v=7';
-import { OneEuro2D } from './filters.js?v=14';
-import { createGKMode } from './gkmode.js?v=14';
+import { OneEuro2D } from './filters.js?v=15';
+import { createGKMode } from './gkmode.js?v=15';
 
 const MP_VERSION = '0.10.14';
 const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;

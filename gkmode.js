@@ -2,15 +2,18 @@
 import {
   GoalCalibration, analyzeShot, comOf, shotsCsv, jointsCsv, GOAL_W, GOAL_H, LIMBS, LIMB_NAMES, VISIBLE,
   fillGaps, VISIBLE_NET, FILL_MAX, roiFromCorners, mapFromRoi, smoothFrames,
-} from './gk.js?v=14';
-import { worldOf, project, VIEWS } from './gk3d.js?v=14';
-import { smoothSeries } from './filters.js?v=14';
+} from './gk.js?v=15';
+import { worldOf, project, VIEWS } from './gk3d.js?v=15';
+import { smoothSeries } from './filters.js?v=15';
+import { saveShot, listSummaries, loadShots, deleteShots, packShots, unpackShots, storageEstimate, FILE_EXT } from './gkstore.js?v=15';
 
 const REC_MAX_SEC = 60;           // 1回の記録の最長（秒）
 const IMAGE_LONG_SIDE = 640;      // 見返し用に貯める画像の大きさ
 const ROI_LONG_SIDE = 960;        // 高精度で解析し直すために貯める、ゴール周りの切り出しの大きさ
 const JOINTS_BEFORE = 1.0;        // 研究用CSVに残す範囲（リリースの何秒前から）
 const JOINTS_AFTER = 0.5;         // 〃（到達の何秒後まで）
+const SAVE_BEFORE = 1.5;          // 端末に保存する映像の範囲（リリースの何秒前から）
+const SAVE_AFTER = 1.0;           // 〃（到達の何秒後まで）
 const BONES = [
   [11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24], [23, 24],
   [23, 25], [25, 27], [24, 26], [26, 28], [27, 29], [28, 30], [29, 31], [30, 32],
@@ -26,7 +29,8 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
   const ui = Object.fromEntries([
     'gkPanel', 'gkBar', 'gkCalib', 'gkStatus', 'gkRec', 'gkLive', 'gkPlay', 'gkBack', 'gkFwd', 'gkSeek', 'gkMarks',
     'gkRelease', 'gkArrival', 'gkPos', 'gkGoal', 'gkOnset', 'gkOnsetNote', 'gkStance', 'gkDisp',
-    'gkReach', 'gkWarn', 'gkRecord', 'gkList', 'gkCsvShots', 'gkCsvJoints', 'gkClear', 'gkHint',
+    'gkReach', 'gkWarn', 'gkRecord', 'gkList', 'gkLibOpen', 'gkSavedCount', 'gkHint',
+    'gkLib', 'gkLibClose', 'gkLibList', 'gkLibAll', 'gkLibImport', 'gkLibFile', 'gkLibExport', 'gkLibCsv', 'gkLibJoints', 'gkLibDelete', 'gkLibInfo',
     'gkVis', 'gkFill', 'gkRate', 'gk3d', 'gk3dNote',
     'gkRefine', 'gkRefineBox', 'gkRefineText', 'gkRefineProg', 'gkRefineSkip', 'gkModel',
   ].map((id) => [id, $(id)]));
@@ -63,8 +67,9 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
   let liveCom = null;
   let shown = { t: null, bmp: null };
   let decoding = false;
-  const input = { result: null, goal_zone: null, consistency: null };
-  const records = [];
+  const input = { result: null };
+  let viewingSaved = null;       // 保存した記録を開いているとき、その記録
+  let liveCalib = null;          // 保存した記録を開く前のゴール設定（戻すため）
 
   try {
     if (settings.gkCorners) calib = new GoalCalibration(settings.gkCorners);
@@ -456,7 +461,8 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
     ui.gkRec.disabled = state === 'analyzing';
     ui.gkRec.classList.toggle('recording', state === 'rec');
     ui.gkLive.hidden = !review;
-    for (const b of [ui.gkPlay, ui.gkBack, ui.gkFwd, ui.gkRelease, ui.gkArrival, ui.gkSeek]) b.disabled = !review;
+    for (const b of [ui.gkPlay, ui.gkBack, ui.gkFwd, ui.gkSeek]) b.disabled = !review;
+    for (const b of [ui.gkRelease, ui.gkArrival]) b.disabled = !review || Boolean(viewingSaved);
     for (const b of document.querySelectorAll('[data-rate]')) {
       b.disabled = !review;
       b.setAttribute('aria-checked', String(Number(b.dataset.rate) === rate));
@@ -484,6 +490,7 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
   const hasUnsaved = () => marks.release !== null || marks.arrival !== null;
 
   function startRec() {
+    if (viewingSaved) { leaveSaved(); marks = { release: null, arrival: null }; }
     if (state === 'review' && hasUnsaved() && !confirm('印を付けたまま記録していないシュートがあります。この記録を消して撮り直しますか？')) return;
     frames = [];
     marks = { release: null, arrival: null };
@@ -530,6 +537,7 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
   }
 
   function backToLive() {
+    if (viewingSaved) { leaveSaved(); marks = { release: null, arrival: null }; }
     if (hasUnsaved() && !confirm('印を付けたまま記録していないシュートがあります。この記録を消してライブに戻りますか？')) return;
     state = 'live';
     frames = [];
@@ -570,7 +578,7 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
   }
 
   function mark(key) {
-    if (state !== 'review' || viewT === null) return;
+    if (state !== 'review' || viewT === null || viewingSaved) return;
     playing = false;
     marks[key] = frameAt(viewT).t;
     compute();
@@ -590,11 +598,12 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
     renderPanel();
   }
 
+  // ゴールを縦横3つずつに分けたときの場所（シューターから見た向き）
   function zoneOf(p) {
     if (!p) return null;
-    const col = p.x < GOAL_W / 3 ? 'L' : p.x < (GOAL_W * 2) / 3 ? 'C' : 'R';
-    const row = p.y > (GOAL_H * 2) / 3 ? 'T' : p.y > GOAL_H / 3 ? 'M' : 'B';
-    return row + col;
+    const col = p.x < GOAL_W / 3 ? '左' : p.x < (GOAL_W * 2) / 3 ? '中央' : '右';
+    const row = p.y > (GOAL_H * 2) / 3 ? '上' : p.y > GOAL_H / 3 ? '中段' : '下';
+    return col + row;
   }
 
   const side = (v) => (v === null || v === undefined ? '—' : Math.abs(v) < 0.005 ? '中央' : `${v < 0 ? '左' : '右'} ${Math.abs(v).toFixed(2)} m`);
@@ -629,48 +638,218 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
       const rp = r.reach_point_goal_m;
       ui.gkReach.textContent = rp ? `${LIMB_NAMES[rp.limb]}（${zoneOf(rp)}・横 ${rp.x.toFixed(2)} 高さ ${rp.y.toFixed(2)} m）` : '—';
     }
-    ui.gkRecord.disabled = !r;
+    ui.gkRecord.disabled = !r || Boolean(viewingSaved);
+    ui.gkRecord.textContent = viewingSaved ? '保存済みの記録を表示中' : 'この1本を保存';
     for (const b of document.querySelectorAll('[data-gk]')) {
+      b.disabled = Boolean(viewingSaved);
       b.setAttribute('aria-checked', String(input[b.dataset.gk] === b.dataset.value));
     }
-    ui.gkCsvShots.disabled = ui.gkCsvJoints.disabled = ui.gkClear.disabled = records.length === 0;
   }
 
-  function recordShot() {
-    if (!analysis) return;
+  // ---- 端末への保存 ----
+  const fmtOnset = (ms) => (ms === null || ms === undefined ? '—' : `${ms > 0 ? '+' : ''}${ms}ms`);
+  const fmtDate = (iso) => {
+    const d = new Date(iso), p = (n) => String(n).padStart(2, '0');
+    return `${d.getMonth() + 1}/${d.getDate()} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  };
+
+  // 今見ているシュートを、前後の映像と骨格・数値ごと端末に保存する
+  async function saveCurrent() {
+    if (!analysis || viewingSaved) return;
     const r = analysis.result;
-    const joints = fillGaps(frames, { maxGap: fillMax(), visibility: vis() })
-      .filter((f) => f.t >= marks.release - JOINTS_BEFORE - 1e-9 && f.t <= marks.arrival + JOINTS_AFTER + 1e-9)
-      .map((f) => ({
-        t: f.t,
-        rel_ms: Math.round((f.t - marks.release) * 1000),
-        lm: f.lm,
-        world: f.world,
-        interp: f.interp,
-        goal: f.lm ? f.lm.map((p) => (p ? calib.toGoal({ x: p[0], y: p[1] }) : null)) : null,
-      }));
-    const rec = {
-      pose_model: poseModel,
-      n: records.length + 1,
-      recorded_at: new Date().toISOString(),
+    const from = marks.release - SAVE_BEFORE, to = marks.arrival + SAVE_AFTER;
+    const shot = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      created_at: new Date().toISOString(),
       result: input.result,
-      goal_zone: input.goal_zone,
-      consistency: input.consistency,
+      pose_model: poseModel,
+      corners: calib.corners,
+      fps: r.fps,
+      release_t: marks.release,
+      arrival_t: marks.arrival,
       analysis: r,
-      joints,
+      frames: frames
+        .filter((f) => f.t >= from - 1e-9 && f.t <= to + 1e-9)
+        .map((f) => ({ t: f.t, lm: f.lm, world: f.world, blob: f.blob ?? null })),
     };
-    records.push(rec);
+    ui.gkRecord.disabled = true;
+    ui.gkRecord.textContent = '保存中…';
+    try {
+      await saveShot(shot);
+    } catch (err) {
+      console.error(err);
+      if (confirm(`この端末には保存できませんでした（${err.message}）。\nこの1本をファイルに書き出しますか？`)) {
+        downloadBlob(await packShots([shot]), `gk-${stamp()}${FILE_EXT}`);
+      }
+      renderPanel();
+      return;
+    }
     const li = document.createElement('li');
-    const onset = r.movement_onset_ms === null ? '—' : `${r.movement_onset_ms > 0 ? '+' : ''}${r.movement_onset_ms}ms`;
-    const reach = r.reach_point_goal_m ? LIMB_NAMES[r.reach_point_goal_m.limb] : '—';
-    li.textContent = `${rec.n}本目　${onset}　${reach}　${rec.result ?? ''} ${rec.goal_zone ?? ''} ${rec.consistency ?? ''}`;
+    li.textContent = `${fmtDate(shot.created_at)}　${fmtOnset(r.movement_onset_ms)}　${r.reach_point_goal_m ? LIMB_NAMES[r.reach_point_goal_m.limb] : '—'}　${shot.result ?? ''}`;
     ui.gkList.prepend(li);
+    refreshCount();
     // 同じ記録の中で次のシュートに印を付けられるよう、記録は残す
     marks = { release: null, arrival: null };
     analysis = null;
-    input.result = input.goal_zone = input.consistency = null;
+    input.result = null;
     renderPanel();
     updateBar();
+  }
+
+  async function refreshCount() {
+    try {
+      const n = (await listSummaries()).length;
+      ui.gkSavedCount.textContent = `${n}本`;
+    } catch { ui.gkSavedCount.textContent = '保存できません'; }
+  }
+
+  // 保存した記録を、その場で撮ったときと同じように開く（スロー・コマ送り・3D）
+  function openSaved(shot) {
+    if (state === 'rec' || state === 'analyzing') return;
+    if (!viewingSaved && hasUnsaved() && !confirm('印を付けたまま保存していないシュートがあります。保存した記録を開きますか？')) return;
+    try {
+      const c = new GoalCalibration(shot.corners);
+      if (!viewingSaved) liveCalib = calib;
+      calib = c;
+    } catch { alert('この記録のゴールの設定を読めませんでした'); return; }
+    viewingSaved = shot;
+    frames = shot.frames;
+    marks = { release: shot.release_t, arrival: shot.arrival_t };
+    input.result = shot.result ?? null;
+    poseModel = shot.pose_model;
+    ui.gkModel.textContent = `保存した記録（${fmtDate(shot.created_at)}）を表示中`;
+    enterReview();
+    viewT = frameAt(shot.release_t)?.t ?? viewT;
+    compute();
+  }
+
+  function leaveSaved() {
+    if (!viewingSaved) return;
+    viewingSaved = null;
+    calib = liveCalib;
+    liveCalib = null;
+    input.result = null;
+    ui.gkModel.textContent = '';
+  }
+
+  // 保存した記録を CSV 用の形にする
+  function shotToRecord(shot, n) {
+    const c = new GoalCalibration(shot.corners);
+    const joints = fillGaps(shot.frames, { maxGap: fillMax(), visibility: vis() })
+      .filter((f) => f.t >= shot.release_t - JOINTS_BEFORE - 1e-9 && f.t <= shot.arrival_t + JOINTS_AFTER + 1e-9)
+      .map((f) => ({
+        t: f.t,
+        rel_ms: Math.round((f.t - shot.release_t) * 1000),
+        lm: f.lm,
+        world: f.world,
+        interp: f.interp,
+        goal: f.lm ? f.lm.map((p) => (p ? c.toGoal({ x: p[0], y: p[1] }) : null)) : null,
+      }));
+    return { n, recorded_at: shot.created_at, result: shot.result, pose_model: shot.pose_model, analysis: shot.analysis, joints };
+  }
+
+  // ---- 見返し一覧 ----
+  const selected = new Set();
+
+  async function openLib() {
+    ui.gkLib.showModal();
+    await renderLib();
+  }
+
+  async function renderLib() {
+    ui.gkLibList.textContent = '';
+    let items = [];
+    try { items = await listSummaries(); } catch (err) {
+      ui.gkLibInfo.textContent = `この端末では保存できません（${err.message}）。ファイルの読み込みだけ使えます`;
+      return;
+    }
+    for (const id of [...selected]) if (!items.some((s) => s.id === id)) selected.delete(id);
+    if (!items.length) {
+      const li = document.createElement('li');
+      li.className = 'gkLibEmpty';
+      li.textContent = 'まだ保存した記録はありません。シュートに印を付けて「この1本を保存」を押すと、ここに貯まります。';
+      ui.gkLibList.append(li);
+    }
+    for (const s of items) {
+      const li = document.createElement('li');
+      const cb = Object.assign(document.createElement('input'), { type: 'checkbox', checked: selected.has(s.id) });
+      cb.addEventListener('change', () => { if (cb.checked) selected.add(s.id); else selected.delete(s.id); updateLibButtons(); });
+      const label = document.createElement('label');
+      label.append(cb);
+      const cell = (cls, text) => Object.assign(document.createElement('span'), { className: cls, textContent: text });
+      label.append(cell('d', fmtDate(s.created_at)), cell('o', fmtOnset(s.onset_ms)), cell('r', s.result ?? '—'), cell('l', s.limb ? LIMB_NAMES[s.limb] : '—'));
+      const open = Object.assign(document.createElement('button'), { type: 'button', textContent: '見る' });
+      open.addEventListener('click', async () => {
+        const [shot] = await loadShots([s.id]);
+        if (!shot) { alert('記録を読み込めませんでした'); return; }
+        ui.gkLib.close();
+        openSaved(shot);
+      });
+      li.append(label, open);
+      ui.gkLibList.append(li);
+    }
+    const est = await storageEstimate();
+    ui.gkLibInfo.textContent = `${items.length}本を保存${est ? `（使用 約${Math.round(est.usage / 1e6)}MB）` : ''}`;
+    ui.gkSavedCount.textContent = `${items.length}本`;
+    updateLibButtons();
+  }
+
+  function updateLibButtons() {
+    const none = selected.size === 0;
+    for (const b of [ui.gkLibExport, ui.gkLibCsv, ui.gkLibJoints, ui.gkLibDelete]) b.disabled = none;
+    ui.gkLibExport.textContent = none ? '書き出す' : `書き出す（${selected.size}本）`;
+  }
+
+  async function exportSelected() {
+    const shots = await loadShots([...selected]);
+    if (!shots.length) return;
+    const blob = await packShots(shots);
+    const name = `gk-${stamp()}-${shots.length}本${FILE_EXT}`;
+    // スマホ・iPad は共有メニュー（「ファイルに保存」など）、パソコンはダウンロード
+    const file = new File([blob], name, { type: 'application/octet-stream' });
+    if (navigator.canShare?.({ files: [file] }) && /iphone|ipad|android/i.test(navigator.userAgent)) {
+      try { await navigator.share({ files: [file] }); return; } catch (err) { if (err?.name === 'AbortError') return; }
+    }
+    downloadBlob(blob, name);
+  }
+
+  async function importFiles(files) {
+    let count = 0;
+    try {
+      for (const f of files) {
+        const shots = await unpackShots(await f.arrayBuffer());
+        for (const s of shots) { await saveShot(s); count++; }
+      }
+      alert(`${count}本の記録を読み込みました`);
+    } catch (err) {
+      alert(`読み込めませんでした：${err.message}`);
+    }
+    ui.gkLibFile.value = '';
+    await renderLib();
+  }
+
+  async function csvSelected(kind) {
+    const shots = (await loadShots([...selected])).sort((a, b) => (a.created_at < b.created_at ? -1 : 1));
+    const recs = shots.map((s, i) => shotToRecord(s, i + 1));
+    if (kind === 'shots') download(shotsCsv(recs), `gk-shots-${stamp()}.csv`);
+    else download(jointsCsv(recs), `gk-joints-${stamp()}.csv`);
+  }
+
+  async function deleteSelected() {
+    if (!confirm(`選んだ${selected.size}本の記録を、この端末から削除します。元に戻せません。よろしいですか？`)) return;
+    if (viewingSaved && selected.has(viewingSaved.id)) backToLive();
+    await deleteShots([...selected]);
+    selected.clear();
+    await renderLib();
+  }
+
+  function downloadBlob(blob, name) {
+    const url = URL.createObjectURL(blob);
+    const a = Object.assign(document.createElement('a'), { href: url, download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
   function download(text, name) {
@@ -750,15 +929,22 @@ export function createGKMode({ canvas, settings, save, getFps, setStatusText, ma
   ui.gkSeek.addEventListener('input', onSeek);
   ui.gkRelease.addEventListener('click', () => mark('release'));
   ui.gkArrival.addEventListener('click', () => mark('arrival'));
-  ui.gkRecord.addEventListener('click', recordShot);
-  ui.gkCsvShots.addEventListener('click', () => download(shotsCsv(records), `gk-shots-${stamp()}.csv`));
-  ui.gkCsvJoints.addEventListener('click', () => download(jointsCsv(records), `gk-joints-${stamp()}.csv`));
-  ui.gkClear.addEventListener('click', () => {
-    if (!confirm('記録した一覧を消しますか？（CSVに書き出していない分は戻せません）')) return;
-    records.length = 0;
-    ui.gkList.textContent = '';
-    renderPanel();
+  ui.gkRecord.addEventListener('click', saveCurrent);
+  ui.gkLibOpen.addEventListener('click', openLib);
+  ui.gkLibClose.addEventListener('click', () => ui.gkLib.close());
+  ui.gkLib.addEventListener('click', (ev) => { if (ev.target === ui.gkLib) ui.gkLib.close(); });
+  ui.gkLibAll.addEventListener('click', async () => {
+    const items = await listSummaries().catch(() => []);
+    if (selected.size === items.length) selected.clear(); else items.forEach((s) => selected.add(s.id));
+    await renderLib();
   });
+  ui.gkLibImport.addEventListener('click', () => ui.gkLibFile.click());
+  ui.gkLibFile.addEventListener('change', () => { if (ui.gkLibFile.files.length) importFiles([...ui.gkLibFile.files]); });
+  ui.gkLibExport.addEventListener('click', exportSelected);
+  ui.gkLibCsv.addEventListener('click', () => csvSelected('shots'));
+  ui.gkLibJoints.addEventListener('click', () => csvSelected('joints'));
+  ui.gkLibDelete.addEventListener('click', deleteSelected);
+  refreshCount();
   setView('shooter');
   ui.gkRefine.checked = refineOn();
   ui.gkRefine.addEventListener('change', () => { settings.gkRefine = ui.gkRefine.checked; save(); });

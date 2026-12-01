@@ -313,7 +313,7 @@ const cell = (v) => {
 const line = (cells) => cells.map(cell).join(',');
 
 export const SHOT_COLUMNS = [
-  'n', 'recorded_at', 'result', 'goal_zone', 'consistency', 'fps',
+  'n', 'recorded_at', 'result', 'fps',
   'stance_lateral_from_center_m', 'stance_height_m', 'movement_onset_ms',
   'com_dx_m', 'com_dy_m', 'reach_x_m', 'reach_y_m', 'reach_limb',
   'pose_visibility_mean', 'occluded_frames', 'interpolated_frames', 'visibility_threshold', 'fill_max_frames', 'pose_model', 'warnings', 'note',
@@ -323,7 +323,7 @@ export function shotsCsv(records) {
   const rows = records.map((r) => {
     const a = r.analysis ?? {};
     return line([
-      r.n, r.recorded_at, r.result, r.goal_zone, r.consistency, a.fps,
+      r.n, r.recorded_at, r.result, a.fps,
       a.stance_position_m?.lateral_from_center, a.stance_position_m?.height, a.movement_onset_ms,
       a.com_displacement_m?.dx, a.com_displacement_m?.dy,
       a.reach_point_goal_m?.x, a.reach_point_goal_m?.y, a.reach_point_goal_m?.limb,

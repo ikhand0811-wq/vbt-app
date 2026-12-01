@@ -11,7 +11,7 @@
   <link rel="manifest" href="manifest.json">
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
   <link rel="apple-touch-icon" sizes="180x180" href="icons/icon-180.png">
-  <link rel="stylesheet" href="style.css?v=14">
+  <link rel="stylesheet" href="style.css?v=15">
 </head>
 <body>
   <header class="bar" id="settings">
@@ -174,37 +174,40 @@
             <button type="button" data-gk="result" data-value="失点" role="radio">失点</button>
             <button type="button" data-gk="result" data-value="枠外" role="radio">枠外</button>
           </div>
-          <div class="gkZones" role="radiogroup" aria-label="コース（シューターから見た向き）">
-            <button type="button" data-gk="goal_zone" data-value="TL">TL</button>
-            <button type="button" data-gk="goal_zone" data-value="TC">TC</button>
-            <button type="button" data-gk="goal_zone" data-value="TR">TR</button>
-            <button type="button" data-gk="goal_zone" data-value="ML">ML</button>
-            <button type="button" data-gk="goal_zone" data-value="MC">MC</button>
-            <button type="button" data-gk="goal_zone" data-value="MR">MR</button>
-            <button type="button" data-gk="goal_zone" data-value="BL">BL</button>
-            <button type="button" data-gk="goal_zone" data-value="BC">BC</button>
-            <button type="button" data-gk="goal_zone" data-value="BR">BR</button>
-          </div>
-          <div class="gkSeg" role="radiogroup" aria-label="整合性">
-            <span class="gkLabel">整合性</span>
-            <button type="button" data-gk="consistency" data-value="○" role="radio">○</button>
-            <button type="button" data-gk="consistency" data-value="△" role="radio">△</button>
-            <button type="button" data-gk="consistency" data-value="×" role="radio">×</button>
-          </div>
-          <button type="button" id="gkRecord" class="primary" disabled>この1本を記録</button>
+          <button type="button" id="gkRecord" class="primary" disabled>この1本を保存</button>
         </div>
 
-        <div class="listHead"><span>記録した一覧</span></div>
-        <ol id="gkList" class="gkList"></ol>
-        <div class="gkCsv">
-          <button type="button" id="gkCsvShots" disabled>一覧CSV</button>
-          <button type="button" id="gkCsvJoints" disabled>関節座標CSV</button>
-          <button type="button" id="gkClear" class="quiet" disabled>一覧を消す</button>
+        <div class="gkSaved">
+          <span>この端末に保存した記録 <b id="gkSavedCount">—</b></span>
+          <button type="button" id="gkLibOpen">見返し一覧</button>
         </div>
+        <ol id="gkList" class="gkList" aria-label="今回保存した記録"></ol>
         <p id="gkHint" class="hint">ゴール裏の中央・高さ約2〜2.5mから、ゴール全体とGKの全身が入るように撮ってください。</p>
       </div>
     </aside>
   </main>
+
+  <dialog id="gkLib" class="help gkLib">
+    <div class="helpHead">
+      <h1>見返し一覧</h1>
+      <button type="button" id="gkLibClose">閉じる</button>
+    </div>
+    <div class="gkLibBar">
+      <button type="button" id="gkLibAll">すべて選ぶ</button>
+      <button type="button" id="gkLibImport">ファイルを読み込む</button>
+      <input id="gkLibFile" type="file" accept=".gkrec,application/octet-stream" multiple hidden>
+      <span id="gkLibInfo" class="gkLibInfo"></span>
+    </div>
+    <div class="gkLibHead"><span></span><span>日時</span><span>動き出し</span><span>結果</span><span>到達</span><span></span></div>
+    <ul id="gkLibList" class="gkLibList"></ul>
+    <div class="gkLibBar gkLibFoot">
+      <button type="button" id="gkLibExport" class="primary" disabled>書き出す</button>
+      <button type="button" id="gkLibCsv" disabled>一覧CSV</button>
+      <button type="button" id="gkLibJoints" disabled>関節座標CSV</button>
+      <span class="gkSpacer"></span>
+      <button type="button" id="gkLibDelete" class="quiet" disabled>削除</button>
+    </div>
+  </dialog>
 
   <dialog id="help" class="help">
     <div class="helpHead">
@@ -279,6 +282,15 @@
         <li>できれば 60コマ/秒以上（30コマ/秒だと動き出しの誤差は ±33ms 程度）</li>
         <li>逆光を避ける</li>
       </ul>
+      <h3>保存と見返し</h3>
+      <ul>
+        <li>「この1本を保存」で、そのシュートの前後の映像（リリースの1.5秒前〜到達の1秒後）と、骨格・3D・数値・結果が<b>この端末の中</b>に保存されます。外部には送られません</li>
+        <li>「見返し一覧」で保存した記録が並びます。「見る」を押すと、撮ったときと同じようにスロー・コマ送り・3Dで見返せます</li>
+        <li>一覧でシュートを選んで「書き出す」と、1つのファイル（.gkrec）になります。iCloud Drive などに入れておけば、別の端末の「ファイルを読み込む」で見返せます。バックアップや、ほかのコーチへの共有にも使えます</li>
+        <li>選んだシュートの数値は「一覧CSV」、関節の座標は「関節座標CSV」で書き出せます</li>
+        <li>Safari で普通に開いて使っていると、7日間使わないと保存した記録が消されることがあります。<b>Dock やホーム画面に追加したアプリから使えば消されません。</b>大事な記録は書き出しておくと安心です</li>
+        <li>1本あたり約2〜4MB です</li>
+      </ul>
       <h3>骨格の精度を上げるしくみ</h3>
       <ul>
         <li>「記録後に高精度で解析し直す」がオンのとき（初期設定）、「■ 記録終了」のあとに、いちばん精度の高い骨格検出（heavy）で全コマを解析し直します。そのあいだ、進み具合が表示されます</li>
@@ -308,18 +320,18 @@
         <li>シューターが構える前に「<b>● 記録開始</b>」を押す（リリース前の動きを見るため、リリースの<b>1秒以上前</b>から記録してください。最長60秒）</li>
         <li>シュートのあと「<b>■ 記録終了</b>」を押すと、その記録を見返せます</li>
         <li>「▶ 再生」（等速・1/2・1/4）や「1コマ」ボタン、バーで見て、<b>シューターの手からボールが離れたコマ</b>で「リリース」、<b>ボールがGKかゴールに届いたコマ</b>で「到達」を押す</li>
-        <li>右側に指標が出る。結果・コース・整合性を選んで「この1本を記録」。同じ記録の中に別のシュートがあれば、続けて印を付けられます</li>
+        <li>右側に指標が出る。結果（セーブ・失点・枠外）を選んで「この1本を保存」。同じ記録の中に別のシュートがあれば、続けて印を付けられます</li>
         <li>次を撮るときは「● 撮り直す」、映すだけに戻るときは「ライブに戻る」</li>
         <li>キーボード：Enter で記録開始／終了、スペースで再生／停止、← → で1コマ送り、R でリリース、A で到達、Esc でライブに戻る</li>
-        <li>練習の最後に「一覧CSV」「関節座標CSV」で書き出す（ページを閉じると一覧は消えます）</li>
+
       </ol>
       <h3>数値の見方</h3>
       <ul>
         <li><b>動き出し</b>：リリースを 0ms として、重心（左右の腰の中点）が動き始めた時刻。マイナスはリリースより前。研究では熟練GKはリリースの約190ms前に動き出すと報告されています</li>
         <li><b>構えの位置</b>：リリースの時点の重心の、ゴール中央からの左右のずれ</li>
         <li><b>重心の移動</b>：動き出しから到達までに重心が動いた向きと量</li>
-        <li><b>到達点</b>：到達の前後で、いちばん遠くまで届いた手足と、ゴール面上の位置</li>
-        <li>左右とコースは<b>シューターから見た向き</b>です。手足の左右は GK 本人から見た左右です</li>
+        <li><b>到達点</b>：到達の前後で、いちばん遠くまで届いた手足と、ゴールを縦横3つずつに分けたときの場所（左上・中央下など）</li>
+        <li>左右と到達点の場所は<b>シューターから見た向き</b>です。手足の左右は GK 本人から見た左右です</li>
         <li>骨格が見えていないなど、正しく出せないときは「—」と理由を表示し、推測では埋めません</li>
       </ul>
 
@@ -350,6 +362,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="app.js?v=14"></script>
+  <script type="module" src="app.js?v=15"></script>
 </body>
 </html>
