@@ -1,8 +1,8 @@
 import {
   zoneName, scaleFromStanding, Tracker, RepDetector, TrialDetector, SetTracker,
 } from './core.js?v=7';
-import { OneEuro2D } from './filters.js?v=16';
-import { createGKMode } from './gkmode.js?v=16';
+import { OneEuro2D } from './filters.js?v=17';
+import { createGKMode } from './gkmode.js?v=17';
 
 const MP_VERSION = '0.10.14';
 const MP_BASE = `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VERSION}`;
@@ -525,10 +525,19 @@ async function switchCameraForMode() {
   const current = stream.getVideoTracks()[0]?.getSettings().deviceId;
   const want = settings.mode === 'gk' ? (gkCameraId() ?? settings.cameraId ?? current) : (settings.cameraId || vbtCameraId || current);
   if (!want || want === current) return;
-  try { await openCamera(want); } catch (err) { console.error(err); return; }
-  el.camera.value = want;
+  if (await openCameraOrBack(want, current)) el.camera.value = want;
+  else el.camera.value = current;
 }
 let vbtCameraId = null;   // VBTモードで使っていたカメラ（選び直していなくても戻せるように）
+
+// 開けなかったら元のカメラに戻す（先に今のカメラを止めるので、戻さないと何も映らなくなる）
+async function openCameraOrBack(want, back) {
+  try { await openCamera(want); return true; } catch (err) {
+    console.error(err);
+    try { await openCamera(back); } catch (err2) { console.error(err2); await openCamera(); }
+    return false;
+  }
+}
 
 async function openCamera(deviceId) {
   stream?.getTracks().forEach((tr) => tr.stop());
@@ -552,15 +561,21 @@ async function openCamera(deviceId) {
   tracker = new Tracker();
   reps.reset();
   trials.reset();
+  if (frameHandle !== null) el.video.cancelVideoFrameCallback?.(frameHandle);
+  frameHandle = null;
+  frameGen++;
   nextFrame();
 }
 
 // 新しいコマが来るたびに onFrame を呼ぶ。対応していないブラウザでは画面の描き替えに合わせる。
 let lastVideoTime = -1;
+let frameHandle = null;   // 待っているコマの予約（カメラを開き直したら取り消して、二重に回らないようにする）
+let frameGen = 0;
 function nextFrame() {
-  if (el.video.requestVideoFrameCallback) { el.video.requestVideoFrameCallback(onFrame); return; }
+  if (el.video.requestVideoFrameCallback) { frameHandle = el.video.requestVideoFrameCallback(onFrame); return; }
+  const gen = frameGen;
   requestAnimationFrame(function tick(now) {
-    if (!stream) return;
+    if (!stream || gen !== frameGen) return;
     if (el.video.currentTime === lastVideoTime) { requestAnimationFrame(tick); return; }
     lastVideoTime = el.video.currentTime;
     onFrame(now, null);
@@ -585,8 +600,8 @@ async function start() {
     const saved = devices.find((d) => d.deviceId === settings.cameraId);
     vbtCameraId = saved?.deviceId ?? iphone?.deviceId ?? current;
     const want = settings.mode === 'gk' ? (gkCameraId() ?? vbtCameraId) : vbtCameraId;
-    if (want && want !== current) await openCamera(want);
-    el.camera.value = want ?? '';
+    const opened = want && want !== current ? await openCameraOrBack(want, current) : true;
+    el.camera.value = (opened ? want : current) ?? '';
     el.calibrate.disabled = false;
     el.ruler.disabled = false;
     el.overlay.hidden = true;

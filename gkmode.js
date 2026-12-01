@@ -2,10 +2,10 @@
 import {
   GoalCalibration, analyzeShot, comOf, shotsCsv, jointsCsv, GOAL_W, GOAL_H, LIMBS, LIMB_NAMES, VISIBLE,
   fillGaps, VISIBLE_NET, FILL_MAX, roiFromCorners, mapFromRoi, smoothFrames, cornersFromLines, LINE_KEYS,
-} from './gk.js?v=16';
-import { worldOf, project, VIEWS } from './gk3d.js?v=16';
-import { smoothSeries } from './filters.js?v=16';
-import { saveShot, listSummaries, loadShots, deleteShots, packShots, unpackShots, storageEstimate, FILE_EXT } from './gkstore.js?v=16';
+} from './gk.js?v=17';
+import { worldOf, project, VIEWS } from './gk3d.js?v=17';
+import { smoothSeries } from './filters.js?v=17';
+import { saveShot, listSummaries, loadShots, deleteShots, packShots, unpackShots, storageEstimate, FILE_EXT } from './gkstore.js?v=17';
 
 const REC_MAX_SEC = 60;           // 1回の記録の最長（秒）
 const IMAGE_LONG_SIDE = 640;      // 見返し用に貯める画像の大きさ
